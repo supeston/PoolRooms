@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BuiltLevel, ZoneDefinition } from '../types';
 import { PoolMaterialSet } from '../tileMaterial';
-import { PoolLevelBuilder, yieldBuildFrame } from './levelUtils';
+import { applyWorldTileUVsAndAO, PoolLevelBuilder, yieldBuildFrame } from './levelUtils';
 
 export async function buildStage03SunkenPurgatory(
   materials: PoolMaterialSet,
@@ -387,6 +387,7 @@ export async function buildStage03SunkenPurgatory(
   }
 
   const decCubeGeo = new THREE.BoxGeometry(4.6, 4.6, 4.6);
+  applyWorldTileUVsAndAO(decCubeGeo, 0, 0, 0, -2.3, 2.3);
   const decEdgeGeo = new THREE.BoxGeometry(4.78, 0.22, 4.78);
   b.disposables.push(decCubeGeo, decEdgeGeo);
   const decCoords: Array<[number, number, number, number]> = [];
@@ -546,6 +547,7 @@ export async function buildStage03SunkenPurgatory(
     fieldData,
     shadowRig,
     waterStyle: {
+      agitationLevel: 3,
       absorption: [0.85, 0.25, 0.21],
       deepColor: [0.002, 0.018, 0.024],
       shallowColor: [0.05, 0.36, 0.40],
@@ -578,13 +580,14 @@ export async function buildStage03SunkenPurgatory(
       indirectFillIntensity: 0.082,
       envPreset: 'silo-purgatory',
       envIntensity: 0.28,
-      baseExposure: 1.0,
+      baseExposure: 0.84,
       warmthGrade: 0.0,
       grimeStrength: 0.12,
       glassGlowColor: 0xd8f2fa,
       glassGlowIntensity: 0.78,
       ssaoIntensity: 0.94,
       bloomIntensity: 0.42,
+      cameraFar: 980,
       audioProfile: 'stage03-sunken-purgatory',
       tileTint: 0xf0f5f8,
       accentTint: 0x566a74,

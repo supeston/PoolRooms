@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   ColliderBox,
   ColliderCylinder,
+  ColliderRing,
   LadderZone,
   LevelFieldData,
   ShadowRig,
@@ -368,6 +369,7 @@ export class PoolLevelBuilder {
   readonly group = new THREE.Group();
   readonly colliders: ColliderBox[] = [];
   readonly cylinders: ColliderCylinder[] = [];
+  readonly rings: ColliderRing[] = [];
   readonly ladders: LadderZone[] = [];
   readonly currents: WaterCurrentZone[] = [];
   readonly disposables: Array<{ dispose: () => void }> = [];
@@ -696,6 +698,8 @@ export class PoolLevelBuilder {
     winH: number;
     recessDepth?: number;
     mat?: THREE.Material;
+    startAngle?: number;
+    endAngle?: number;
     excludeAngles?: Array<{ angle: number; halfArc: number; minY: number; maxY: number }>;
     pinpointLightEveryN?: number;
     pinpointColor?: number;
@@ -713,11 +717,14 @@ export class PoolLevelBuilder {
       winH,
       recessDepth = 2.0,
       mat = this.materials.whiteTile,
+      startAngle = 0,
+      endAngle = Math.PI * 2,
       excludeAngles = [],
       pinpointLightEveryN = 0,
       pinpointColor = 0xf2f8fc
     } = params;
 
+    const fullCircle = Math.abs(endAngle - startAngle) >= Math.PI * 2 - 0.001;
     const rows = Math.max(1, Math.round((maxY - minY) / stepY));
     const cellH = (maxY - minY) / rows;
     const chordW = 2.0 * radius * Math.sin(Math.PI / countPerRing) + 0.06;
@@ -745,6 +752,15 @@ export class PoolLevelBuilder {
       return Math.abs(d);
     };
 
+    const inArcSpan = (ang: number): boolean => {
+      if (fullCircle) return true;
+      const span = endAngle - startAngle;
+      if (span <= 0) return false;
+      let rel = (ang - startAngle) % (Math.PI * 2);
+      if (rel < 0) rel += Math.PI * 2;
+      return rel <= span + 0.0001;
+    };
+
     const matrices: THREE.Matrix4[] = [];
     const lightTransforms: Array<{ x: number; y: number; z: number; rotY: number }> = [];
     const dummy = new THREE.Object3D();
@@ -753,6 +769,7 @@ export class PoolLevelBuilder {
       const cy = minY + (r + 0.5) * cellH;
       for (let i = 0; i < countPerRing; i++) {
         const ang = (i / countPerRing) * Math.PI * 2;
+        if (!inArcSpan(ang)) continue;
         let skip = false;
         for (const ex of excludeAngles) {
           if (cy + cellH * 0.45 > ex.minY && cy - cellH * 0.45 < ex.maxY && normalizeDiff(ang, ex.angle) < ex.halfArc) {
@@ -1204,6 +1221,7 @@ export class PoolLevelBuilder {
     blocksWater?: boolean;
     castShadow?: boolean;
     visual?: boolean;
+    useExactRing?: boolean;
   }): THREE.Mesh | null {
     const {
       cx,
@@ -1219,7 +1237,8 @@ export class PoolLevelBuilder {
       collide = true,
       blocksWater = false,
       castShadow = true,
-      visual = true
+      visual = true,
+      useExactRing = false
     } = params;
 
     const mesh = visual
@@ -1240,33 +1259,48 @@ export class PoolLevelBuilder {
       : null;
 
     if (collide) {
-      const spanAngle = endAngle - startAngle;
-      const midR = (rInner + rOuter) * 0.5;
-      const radialW = rOuter - rInner;
-      const arcSteps = Math.max(12, Math.ceil((Math.abs(spanAngle) * midR) / Math.max(1.25, radialW * 0.55)));
-      const dA = spanAngle / arcSteps;
-      for (let i = 0; i < arcSteps; i++) {
-        const a0 = startAngle + i * dA;
-        const a1 = a0 + dA;
-        const aMid = (a0 + a1) * 0.5;
-        const px = cx + Math.cos(aMid) * midR;
-        const pz = cz + Math.sin(aMid) * midR;
-        const chord = Math.abs(dA) * rOuter;
-        const halfBox = Math.max(radialW * 0.52, chord * 0.56);
-        const radScaleX = Math.abs(Math.cos(aMid)) * (radialW * 0.5) + Math.abs(Math.sin(aMid)) * (chord * 0.55);
-        const radScaleZ = Math.abs(Math.sin(aMid)) * (radialW * 0.5) + Math.abs(Math.cos(aMid)) * (chord * 0.55);
-        const hx = Math.min(halfBox, Math.max(0.55, radScaleX));
-        const hz = Math.min(halfBox, Math.max(0.55, radScaleZ));
-        this.colliders.push({
-          minX: px - hx,
-          maxX: px + hx,
+      if (useExactRing) {
+        this.rings.push({
+          cx,
+          cz,
+          rInner,
+          rOuter,
           minY,
           maxY,
-          minZ: pz - hz,
-          maxZ: pz + hz,
+          startAngle,
+          endAngle,
           climbable: true,
           blocksWater
         });
+      } else {
+        const spanAngle = endAngle - startAngle;
+        const midR = (rInner + rOuter) * 0.5;
+        const radialW = rOuter - rInner;
+        const arcSteps = Math.max(12, Math.ceil((Math.abs(spanAngle) * midR) / Math.max(1.25, radialW * 0.55)));
+        const dA = spanAngle / arcSteps;
+        for (let i = 0; i < arcSteps; i++) {
+          const a0 = startAngle + i * dA;
+          const a1 = a0 + dA;
+          const aMid = (a0 + a1) * 0.5;
+          const px = cx + Math.cos(aMid) * midR;
+          const pz = cz + Math.sin(aMid) * midR;
+          const chord = Math.abs(dA) * rOuter;
+          const halfBox = Math.max(radialW * 0.52, chord * 0.56);
+          const radScaleX = Math.abs(Math.cos(aMid)) * (radialW * 0.5) + Math.abs(Math.sin(aMid)) * (chord * 0.55);
+          const radScaleZ = Math.abs(Math.sin(aMid)) * (radialW * 0.5) + Math.abs(Math.cos(aMid)) * (chord * 0.55);
+          const hx = Math.min(halfBox, Math.max(0.55, radScaleX));
+          const hz = Math.min(halfBox, Math.max(0.55, radScaleZ));
+          this.colliders.push({
+            minX: px - hx,
+            maxX: px + hx,
+            minY,
+            maxY,
+            minZ: pz - hz,
+            maxZ: pz + hz,
+            climbable: true,
+            blocksWater
+          });
+        }
       }
     }
 
@@ -1328,13 +1362,19 @@ export class PoolLevelBuilder {
     const thickness = planeMax - planeMin;
     const openMin = openCenter - halfW;
     const openMax = openCenter + halfW;
-    const archTopY = Math.min(topY - 0.12, springY + halfW);
+    const maxSafeRise = Math.max(0.25, topY - springY - 0.25);
+    const archRise = Math.min(halfW, maxSafeRise);
+    const archTopY = springY + archRise;
 
     const shape = new THREE.Shape();
     shape.moveTo(spanMin, floorY);
     shape.lineTo(openMin, floorY);
     shape.lineTo(openMin, springY);
-    shape.absarc(openCenter, springY, halfW, Math.PI, 0, true);
+    if (archRise < halfW - 0.01) {
+      shape.absellipse(openCenter, springY, halfW, archRise, Math.PI, 0, true, 0);
+    } else {
+      shape.absarc(openCenter, springY, halfW, Math.PI, 0, true);
+    }
     shape.lineTo(openMax, floorY);
     shape.lineTo(spanMax, floorY);
     shape.lineTo(spanMax, topY);
@@ -1775,6 +1815,7 @@ export class PoolLevelBuilder {
     const rearLegZ = standoff - hookRadius * 2.0;
 
     const holder = new THREE.Group();
+    holder.userData.staticMergeableGroup = true;
     this.group.add(holder);
     holder.position.set(x, 0, z);
     holder.rotation.y = Math.atan2(nx, nz);
@@ -2305,6 +2346,862 @@ export class PoolLevelBuilder {
     return null;
   }
 
+  private buildQuadPrism(
+    corners: {
+      p000: [number, number, number];
+      p100: [number, number, number];
+      p010: [number, number, number];
+      p110: [number, number, number];
+      p001: [number, number, number];
+      p101: [number, number, number];
+      p011: [number, number, number];
+      p111: [number, number, number];
+    },
+    aoMinY: number,
+    aoMaxY: number,
+    mat: THREE.Material,
+    castShadow = true,
+    aoBottom = 0.86,
+    aoTop = 0.97
+  ): THREE.Mesh {
+    const { p000, p100, p010, p110, p001, p101, p011, p111 } = corners;
+    const positions: number[] = [];
+
+    const pushQuad = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number],
+      d: [number, number, number]
+    ) => {
+      positions.push(
+        a[0], a[1], a[2],
+        b[0], b[1], b[2],
+        c[0], c[1], c[2],
+        a[0], a[1], a[2],
+        c[0], c[1], c[2],
+        d[0], d[1], d[2]
+      );
+    };
+
+    // +Y top, -Y bottom, +Z front, -Z back, +X right, -X left
+    pushQuad(p010, p011, p111, p110);
+    pushQuad(p000, p100, p101, p001);
+    pushQuad(p001, p101, p111, p011);
+    pushQuad(p100, p000, p010, p110);
+    pushQuad(p101, p100, p110, p111);
+    pushQuad(p000, p001, p011, p010);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    applyWorldTileUVsAndAO(geo, 0, 0, 0, aoMinY, aoMaxY, aoBottom, aoTop);
+    this.disposables.push(geo);
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  addSlopedRamp(params: {
+    axis: '+X' | '-X' | '+Z' | '-Z';
+    startPos: number;
+    endPos: number;
+    crossMin: number;
+    crossMax: number;
+    startY: number;
+    endY: number;
+    baseY?: number;
+    slabThickness?: number;
+    mat?: THREE.Material;
+    castShadow?: boolean;
+    blocksWater?: boolean;
+  }): void {
+    const {
+      axis,
+      startPos,
+      endPos,
+      crossMin,
+      crossMax,
+      startY,
+      endY,
+      baseY,
+      slabThickness = 0.72,
+      mat = this.materials.whiteTile,
+      castShadow = true,
+      blocksWater
+    } = params;
+
+    const uMin = Math.min(startPos, endPos);
+    const uMax = Math.max(startPos, endPos);
+    const forwardInc = endPos >= startPos;
+    const yt0 = forwardInc ? startY : endY;
+    const yt1 = forwardInc ? endY : startY;
+    const yb0 = baseY !== undefined ? Math.min(baseY, yt0 - 0.12) : yt0 - slabThickness;
+    const yb1 = baseY !== undefined ? Math.min(baseY, yt1 - 0.12) : yt1 - slabThickness;
+    const aoMin = Math.min(yb0, yb1);
+    const aoMax = Math.max(yt0, yt1);
+
+    if (axis === '+Z' || axis === '-Z') {
+      this.buildQuadPrism(
+        {
+          p000: [crossMin, yb0, uMin],
+          p100: [crossMax, yb0, uMin],
+          p010: [crossMin, yt0, uMin],
+          p110: [crossMax, yt0, uMin],
+          p001: [crossMin, yb1, uMax],
+          p101: [crossMax, yb1, uMax],
+          p011: [crossMin, yt1, uMax],
+          p111: [crossMax, yt1, uMax]
+        },
+        aoMin,
+        aoMax,
+        mat,
+        castShadow
+      );
+    } else {
+      this.buildQuadPrism(
+        {
+          p000: [uMin, yb0, crossMin],
+          p100: [uMax, yb1, crossMin],
+          p010: [uMin, yt0, crossMin],
+          p110: [uMax, yt1, crossMin],
+          p001: [uMin, yb0, crossMax],
+          p101: [uMax, yb1, crossMax],
+          p011: [uMin, yt0, crossMax],
+          p111: [uMax, yt1, crossMax]
+        },
+        aoMin,
+        aoMax,
+        mat,
+        castShadow
+      );
+    }
+
+    const dY = Math.abs(yt1 - yt0);
+    const steps = Math.max(8, Math.ceil(dY / 0.14));
+    const du = (uMax - uMin) / steps;
+    const overlap = Math.min(0.06, du * 0.2);
+
+    for (let i = 0; i < steps; i++) {
+      const tMid = (i + 0.5) / steps;
+      const stepTop = THREE.MathUtils.lerp(yt0, yt1, tMid);
+      const stepBot = baseY !== undefined ? Math.min(baseY, stepTop - 0.15) : stepTop - slabThickness;
+      const s0 = uMin + i * du - (i > 0 ? overlap : 0);
+      const s1 = uMin + (i + 1) * du + (i < steps - 1 ? overlap : 0);
+      const bw = blocksWater ?? (stepBot < WATER_LEVEL + 0.1 && stepTop > WATER_LEVEL - 0.04);
+
+      if (axis === '+Z' || axis === '-Z') {
+        this.colliders.push({
+          minX: crossMin,
+          maxX: crossMax,
+          minY: stepBot,
+          maxY: stepTop,
+          minZ: s0,
+          maxZ: s1,
+          climbable: true,
+          blocksWater: bw
+        });
+      } else {
+        this.colliders.push({
+          minX: s0,
+          maxX: s1,
+          minY: stepBot,
+          maxY: stepTop,
+          minZ: crossMin,
+          maxZ: crossMax,
+          climbable: true,
+          blocksWater: bw
+        });
+      }
+    }
+  }
+
+  addInfiniteCeilingLightGrid(params: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    ceilingY: number;
+    spacingX?: number;
+    spacingZ?: number;
+    panelW?: number;
+    panelD?: number;
+    panelColor?: THREE.Color;
+    slabThickness?: number;
+    lightColor?: number;
+    lightIntensity?: number;
+    lightDistance?: number;
+    lightGridStride?: number;
+    collide?: boolean;
+    mat?: THREE.Material;
+    excludeRects?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  }): void {
+    const {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      ceilingY,
+      spacingX = 5.6,
+      spacingZ = 5.6,
+      panelW = 1.95,
+      panelD = 1.95,
+      panelColor = new THREE.Color(2.45, 2.68, 2.82),
+      slabThickness = 0.8,
+      lightColor = 0xe8f6fc,
+      lightIntensity = 42,
+      lightDistance = 42,
+      lightGridStride = 5,
+      collide = true,
+      mat = this.materials.whiteTile,
+      excludeRects = []
+    } = params;
+
+    if (excludeRects.length === 0) {
+      this.addBlock(minX, maxX, ceilingY, ceilingY + slabThickness, minZ, maxZ, mat, {
+        collide,
+        climbable: false,
+        blocksWater: false,
+        castShadow: false
+      });
+    } else {
+      this.addCeilingWithCutouts(
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        ceilingY,
+        excludeRects.map((r) => ({
+          cx: (r.minX + r.maxX) * 0.5,
+          cz: (r.minZ + r.maxZ) * 0.5,
+          w: r.maxX - r.minX,
+          d: r.maxZ - r.minZ
+        })),
+        mat
+      );
+    }
+
+    const cols = Math.max(1, Math.floor((maxX - minX) / spacingX));
+    const rows = Math.max(1, Math.floor((maxZ - minZ) / spacingZ));
+    const startX = (minX + maxX) * 0.5 - ((cols - 1) * spacingX) * 0.5;
+    const startZ = (minZ + maxZ) * 0.5 - ((rows - 1) * spacingZ) * 0.5;
+
+    const panelCoords: Array<[number, number]> = [];
+    const lightCoords: Array<[number, number]> = [];
+
+    for (let rz = 0; rz < rows; rz++) {
+      const pz = startZ + rz * spacingZ;
+      for (let cx = 0; cx < cols; cx++) {
+        const px = startX + cx * spacingX;
+        const excluded = excludeRects.some(
+          (r) => px + panelW * 0.55 > r.minX && px - panelW * 0.55 < r.maxX && pz + panelD * 0.55 > r.minZ && pz - panelD * 0.55 < r.maxZ
+        );
+        if (excluded) continue;
+        panelCoords.push([px, pz]);
+        if (
+          lightIntensity > 0 &&
+          lightGridStride > 0 &&
+          cx % lightGridStride === Math.floor(lightGridStride / 2) &&
+          rz % lightGridStride === Math.floor(lightGridStride / 2)
+        ) {
+          lightCoords.push([px, pz]);
+        }
+      }
+    }
+
+    if (panelCoords.length > 0) {
+      const frameGeo = new THREE.BoxGeometry(panelW + 0.16, 0.05, panelD + 0.16);
+      const panelGeo = new THREE.PlaneGeometry(panelW, panelD);
+      panelGeo.rotateX(Math.PI / 2);
+      const panelMat = new THREE.MeshBasicMaterial({
+        color: panelColor,
+        toneMapped: false
+      });
+      this.disposables.push(frameGeo, panelGeo, panelMat);
+
+      const instFrames = new THREE.InstancedMesh(frameGeo, this.materials.chromeMetal, panelCoords.length);
+      const instPanels = new THREE.InstancedMesh(panelGeo, panelMat, panelCoords.length);
+      const dummy = new THREE.Object3D();
+
+      for (let i = 0; i < panelCoords.length; i++) {
+        const [px, pz] = panelCoords[i];
+        dummy.position.set(px, ceilingY - 0.012, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        instFrames.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(px, ceilingY - 0.042, pz);
+        dummy.updateMatrix();
+        instPanels.setMatrixAt(i, dummy.matrix);
+      }
+
+      instFrames.instanceMatrix.needsUpdate = true;
+      instPanels.instanceMatrix.needsUpdate = true;
+      instFrames.frustumCulled = false;
+      instPanels.frustumCulled = false;
+      this.group.add(instFrames, instPanels);
+    }
+
+    for (const [lx, lz] of lightCoords) {
+      const pt = new THREE.PointLight(lightColor, lightIntensity, lightDistance, 1.38);
+      pt.position.set(lx, ceilingY - 0.75, lz);
+      this.group.add(pt);
+      this.registerWaterLight(lx, lz, lightDistance * 0.65, 0.78);
+    }
+  }
+
+  addPillWall(params: {
+    axis: 'X' | 'Z';
+    centerCross: number;
+    startAlong: number;
+    endAlong: number;
+    thickness: number;
+    minY: number;
+    maxY: number;
+    roundStart?: boolean;
+    roundEnd?: boolean;
+    mat?: THREE.Material;
+    castShadow?: boolean;
+    blocksWater?: boolean;
+  }): void {
+    const {
+      axis,
+      centerCross,
+      startAlong,
+      endAlong,
+      thickness,
+      minY,
+      maxY,
+      roundStart = true,
+      roundEnd = true,
+      mat = this.materials.whiteTile,
+      castShadow = true,
+      blocksWater = true
+    } = params;
+
+    const r = thickness * 0.5;
+    const aMin = Math.min(startAlong, endAlong);
+    const aMax = Math.max(startAlong, endAlong);
+    const coreMin = roundStart ? aMin + r : aMin;
+    const coreMax = roundEnd ? aMax - r : aMax;
+
+    if (coreMax > coreMin + 0.02) {
+      if (axis === 'Z') {
+        this.addBlock(centerCross - r, centerCross + r, minY, maxY, coreMin, coreMax, mat, {
+          collide: true,
+          climbable: false,
+          castShadow,
+          blocksWater
+        });
+      } else {
+        this.addBlock(coreMin, coreMax, minY, maxY, centerCross - r, centerCross + r, mat, {
+          collide: true,
+          climbable: false,
+          castShadow,
+          blocksWater
+        });
+      }
+    }
+
+    if (roundStart) {
+      const cx = axis === 'Z' ? centerCross : coreMin;
+      const cz = axis === 'Z' ? coreMin : centerCross;
+      this.addCylinderColumn(cx, cz, r, minY, maxY, mat, true, castShadow, false, 28);
+    }
+    if (roundEnd) {
+      const cx = axis === 'Z' ? centerCross : coreMax;
+      const cz = axis === 'Z' ? coreMax : centerCross;
+      this.addCylinderColumn(cx, cz, r, minY, maxY, mat, true, castShadow, false, 28);
+    }
+  }
+
+  addPrecisionSpiralStaircase(params: {
+    cx: number;
+    cz: number;
+    coreRadius: number;
+    outerRadius: number;
+    startAngle: number;
+    totalAngle: number;
+    startY: number;
+    endY: number;
+    steps: number;
+    treadThickness?: number;
+    solidBottomSteps?: number;
+    mat?: THREE.Material;
+  }): void {
+    const {
+      cx,
+      cz,
+      coreRadius,
+      outerRadius,
+      startAngle,
+      totalAngle,
+      startY,
+      endY,
+      steps,
+      treadThickness = 0.28,
+      solidBottomSteps = 4,
+      mat = this.materials.whiteTile
+    } = params;
+
+    const dA = totalAngle / steps;
+    const rise = (endY - startY) / steps;
+    const radialW = outerRadius - coreRadius;
+    const chordArc = Math.abs(dA) * ((coreRadius + outerRadius) * 0.5);
+    const halfBox = Math.max(0.46, Math.min(1.4, chordArc * 0.68));
+    const radialSubBoxes = Math.max(2, Math.ceil(radialW / (halfBox * 1.25)));
+
+    for (let i = 0; i < steps; i++) {
+      const a0 = startAngle + i * dA;
+      const a1 = a0 + dA * 1.18;
+      const stepTop = startY + (i + 1) * rise;
+      const stepBot =
+        i < solidBottomSteps
+          ? Math.min(startY - 0.55, -0.65)
+          : stepTop - Math.max(treadThickness, Math.abs(rise) * 1.45);
+
+      const sAng = Math.min(a0, a1);
+      const eAng = Math.max(a0, a1);
+
+      this.addCurvedWallArc({
+        cx,
+        cz,
+        rInner: coreRadius * 0.94,
+        rOuter: outerRadius,
+        startAngle: sAng,
+        endAngle: eAng,
+        minY: stepBot,
+        maxY: stepTop,
+        segments: 5,
+        mat,
+        collide: false,
+        castShadow: true
+      });
+
+      const midA = (a0 + a1) * 0.5;
+      for (let ri = 0; ri < radialSubBoxes; ri++) {
+        const frac = radialSubBoxes === 1 ? 0.5 : (ri + 0.5) / radialSubBoxes;
+        const rMid = THREE.MathUtils.lerp(coreRadius + Math.min(0.35, halfBox * 0.5), outerRadius - Math.min(0.35, halfBox * 0.5), frac);
+        const sx = cx + Math.cos(midA) * rMid;
+        const sz = cz + Math.sin(midA) * rMid;
+        this.colliders.push({
+          minX: sx - halfBox,
+          maxX: sx + halfBox,
+          minY: stepBot,
+          maxY: stepTop,
+          minZ: sz - halfBox,
+          maxZ: sz + halfBox,
+          climbable: true,
+          blocksWater: stepBot < WATER_LEVEL && stepTop > WATER_LEVEL
+        });
+      }
+    }
+  }
+
+  addSlantedWallWithSkylights(params: {
+    alongAxis: 'Z' | 'X';
+    alongMin: number;
+    alongMax: number;
+    baseCross: number;
+    topCross: number;
+    minY: number;
+    maxY: number;
+    outwardSign: 1 | -1;
+    wallThickness?: number;
+    skylights?: Array<{
+      start: number;
+      end: number;
+      tMin: number;
+      tMax: number;
+      recessDepth?: number;
+      lightColor?: number;
+      lightIntensity?: number;
+      lightDistance?: number;
+      shaftColor?: number;
+      shaftOpacity?: number;
+    }>;
+    mat?: THREE.Material;
+    collide?: boolean;
+  }): void {
+    const {
+      alongAxis,
+      alongMin,
+      alongMax,
+      baseCross,
+      topCross,
+      minY,
+      maxY,
+      outwardSign,
+      wallThickness = 1.6,
+      skylights = [],
+      mat = this.materials.whiteTile,
+      collide = true
+    } = params;
+
+    const crossAt = (t: number) => THREE.MathUtils.lerp(baseCross, topCross, t);
+    const yAt = (t: number) => THREE.MathUtils.lerp(minY, maxY, t);
+
+    const addSlantedStrip = (a0: number, a1: number, t0: number, t1: number, depth = wallThickness) => {
+      if (a1 - a0 < 0.04 || t1 - t0 < 0.005) return;
+      const c0In = crossAt(t0);
+      const c1In = crossAt(t1);
+      const c0Out = c0In + outwardSign * depth;
+      const c1Out = c1In + outwardSign * depth;
+      const y0 = yAt(t0);
+      const y1 = yAt(t1);
+
+      const x0a = Math.min(c0In, c0Out);
+      const x0b = Math.max(c0In, c0Out);
+      const x1a = Math.min(c1In, c1Out);
+      const x1b = Math.max(c1In, c1Out);
+
+      if (alongAxis === 'Z') {
+        this.buildQuadPrism(
+          {
+            p000: [x0a, y0, a0],
+            p100: [x0b, y0, a0],
+            p010: [x1a, y1, a0],
+            p110: [x1b, y1, a0],
+            p001: [x0a, y0, a1],
+            p101: [x0b, y0, a1],
+            p011: [x1a, y1, a1],
+            p111: [x1b, y1, a1]
+          },
+          minY,
+          maxY,
+          mat,
+          true
+        );
+      } else {
+        this.buildQuadPrism(
+          {
+            p000: [a0, y0, x0a],
+            p100: [a1, y0, x0a],
+            p010: [a0, y1, x1a],
+            p110: [a1, y1, x1a],
+            p001: [a0, y0, x0b],
+            p101: [a1, y0, x0b],
+            p011: [a0, y1, x1b],
+            p111: [a1, y1, x1b]
+          },
+          minY,
+          maxY,
+          mat,
+          true
+        );
+      }
+    };
+
+    const sorted = [...skylights].sort((a, b) => a.start - b.start);
+    let cursor = alongMin;
+
+    for (const sk of sorted) {
+      const s0 = THREE.MathUtils.clamp(sk.start, alongMin, alongMax);
+      const s1 = THREE.MathUtils.clamp(sk.end, alongMin, alongMax);
+      if (s0 > cursor + 0.04) {
+        addSlantedStrip(cursor, s0, 0, 1);
+      }
+      if (sk.tMin > 0.01) {
+        addSlantedStrip(s0, s1, 0, sk.tMin);
+      }
+      if (sk.tMax < 0.99) {
+        addSlantedStrip(s0, s1, sk.tMax, 1);
+      }
+
+      const recD = sk.recessDepth ?? 2.2;
+      const paneMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(2.45, 2.38, 2.15),
+        toneMapped: false,
+        side: THREE.DoubleSide
+      });
+      this.disposables.push(paneMat);
+
+      // Slanted skylight cheek liners + glowing diffuser pane at the back of the recess
+      const cMin = crossAt(sk.tMin) + outwardSign * recD;
+      const cMax = crossAt(sk.tMax) + outwardSign * recD;
+      const yMinSk = yAt(sk.tMin);
+      const yMaxSk = yAt(sk.tMax);
+
+      // Side reveal frames around skylight aperture
+      addSlantedStrip(s0, s0 + 0.28, sk.tMin, sk.tMax, recD);
+      addSlantedStrip(s1 - 0.28, s1, sk.tMin, sk.tMax, recD);
+      addSlantedStrip(s0, s1, Math.max(0, sk.tMin - 0.04), sk.tMin, recD);
+      addSlantedStrip(s0, s1, sk.tMax, Math.min(1, sk.tMax + 0.04), recD);
+
+      const paneA0 = s0 + 0.24;
+      const paneA1 = s1 - 0.24;
+      const pCMin = cMin - outwardSign * 0.08;
+      const pCMax = cMax - outwardSign * 0.08;
+      const paneVerts =
+        alongAxis === 'Z'
+          ? [
+              pCMin, yMinSk, paneA0,
+              pCMin, yMinSk, paneA1,
+              pCMax, yMaxSk, paneA1,
+              pCMin, yMinSk, paneA0,
+              pCMax, yMaxSk, paneA1,
+              pCMax, yMaxSk, paneA0
+            ]
+          : [
+              paneA0, yMinSk, pCMin,
+              paneA1, yMinSk, pCMin,
+              paneA1, yMaxSk, pCMax,
+              paneA0, yMinSk, pCMin,
+              paneA1, yMaxSk, pCMax,
+              paneA0, yMaxSk, pCMax
+            ];
+      const paneGeo = new THREE.BufferGeometry();
+      paneGeo.setAttribute('position', new THREE.Float32BufferAttribute(paneVerts, 3));
+      paneGeo.computeVertexNormals();
+      this.disposables.push(paneGeo);
+      const pane = new THREE.Mesh(paneGeo, paneMat);
+      this.group.add(pane);
+
+      const paneW = Math.max(0.6, paneA1 - paneA0);
+      const midAlong = (s0 + s1) * 0.5;
+      const midC = (cMin + cMax) * 0.5;
+      const midY = (yMinSk + yMaxSk) * 0.5;
+
+      const lInt = sk.lightIntensity ?? 135;
+      if (lInt > 0) {
+        const spot = new THREE.SpotLight(
+          sk.lightColor ?? 0xfff0d2,
+          lInt,
+          sk.lightDistance ?? 46,
+          Math.PI * 0.44,
+          0.78,
+          1.35
+        );
+        const inwardOffset = -outwardSign * 1.4;
+        const targetCross = crossAt(sk.tMin) - outwardSign * 6.5;
+        if (alongAxis === 'Z') {
+          spot.position.set(midC + inwardOffset, midY, midAlong);
+          spot.target.position.set(targetCross, -0.5, midAlong);
+          this.registerWaterLight(targetCross, midAlong, 14.0, 0.92);
+        } else {
+          spot.position.set(midAlong, midY, midC + inwardOffset);
+          spot.target.position.set(midAlong, -0.5, targetCross);
+          this.registerWaterLight(midAlong, targetCross, 14.0, 0.92);
+        }
+        this.group.add(spot, spot.target);
+      }
+
+      const shaftOp = sk.shaftOpacity ?? 0.095;
+      if (shaftOp > 0.005) {
+        const startPt =
+          alongAxis === 'Z'
+            ? new THREE.Vector3(midC - outwardSign * 0.6, midY, midAlong)
+            : new THREE.Vector3(midAlong, midY, midC - outwardSign * 0.6);
+        const endPt =
+          alongAxis === 'Z'
+            ? new THREE.Vector3(crossAt(sk.tMin) - outwardSign * 6.2, -0.2, midAlong)
+            : new THREE.Vector3(midAlong, -0.2, crossAt(sk.tMin) - outwardSign * 6.2);
+        const beamVec = new THREE.Vector3().subVectors(startPt, endPt);
+        const beamLen = Math.max(4.0, beamVec.length());
+        const coneGeo = new THREE.CylinderGeometry(paneW * 0.34, paneW * 0.68, beamLen, 16, 1, true);
+        const shaftMat = createVolumetricShaftMaterial(sk.shaftColor ?? 0xffecd0, shaftOp, false);
+        this.disposables.push(coneGeo, shaftMat);
+        this.animatedShaftMats.push(shaftMat);
+        const beam = new THREE.Mesh(coneGeo, shaftMat);
+        beam.position.copy(startPt).add(endPt).multiplyScalar(0.5);
+        beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), beamVec.normalize());
+        beam.renderOrder = 3;
+        this.group.add(beam);
+      }
+
+      cursor = Math.max(cursor, s1);
+    }
+
+    if (cursor < alongMax - 0.04) {
+      addSlantedStrip(cursor, alongMax, 0, 1);
+    }
+
+    if (collide) {
+      const colSlices = Math.max(8, Math.ceil((maxY - minY) / 0.65));
+      for (let i = 0; i < colSlices; i++) {
+        const t0 = i / colSlices;
+        const t1 = (i + 1) / colSlices;
+        const y0 = yAt(t0);
+        const y1 = yAt(t1);
+        const cIn = outwardSign > 0 ? Math.min(crossAt(t0), crossAt(t1)) : Math.max(crossAt(t0), crossAt(t1));
+        const cOut = cIn + outwardSign * wallThickness;
+        const cMin = Math.min(cIn, cOut);
+        const cMax = Math.max(cIn, cOut);
+        const bw = y0 < WATER_LEVEL + 0.1 && y1 > WATER_LEVEL - 0.04;
+        if (alongAxis === 'Z') {
+          this.colliders.push({ minX: cMin, maxX: cMax, minY: y0, maxY: y1, minZ: alongMin, maxZ: alongMax, climbable: false, blocksWater: bw });
+        } else {
+          this.colliders.push({ minX: alongMin, maxX: alongMax, minY: y0, maxY: y1, minZ: cMin, maxZ: cMax, climbable: false, blocksWater: bw });
+        }
+      }
+    }
+  }
+
+  addPerforatedDeckGrid(params: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    deckMinY: number;
+    deckMaxY: number;
+    cutouts: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+    mat?: THREE.Material;
+    copingHeight?: number;
+    copingWidth?: number;
+    copingMat?: THREE.Material;
+    blocksWater?: boolean;
+  }): void {
+    const {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      deckMinY,
+      deckMaxY,
+      cutouts,
+      mat = this.materials.whiteTile,
+      copingHeight = 0.14,
+      copingWidth = 0.42,
+      copingMat = this.materials.whiteTile,
+      blocksWater = deckMinY < WATER_LEVEL + 0.1 && deckMaxY > WATER_LEVEL - 0.04
+    } = params;
+
+    const xs = new Set<number>([minX, maxX]);
+    const zs = new Set<number>([minZ, maxZ]);
+    for (const c of cutouts) {
+      xs.add(THREE.MathUtils.clamp(c.minX, minX, maxX));
+      xs.add(THREE.MathUtils.clamp(c.maxX, minX, maxX));
+      zs.add(THREE.MathUtils.clamp(c.minZ, minZ, maxZ));
+      zs.add(THREE.MathUtils.clamp(c.maxZ, minZ, maxZ));
+    }
+    const xArr = Array.from(xs).sort((a, b) => a - b);
+    const zArr = Array.from(zs).sort((a, b) => a - b);
+
+    for (let iz = 0; iz < zArr.length - 1; iz++) {
+      const z0 = zArr[iz];
+      const z1 = zArr[iz + 1];
+      if (z1 - z0 < 0.02) continue;
+      const zMid = (z0 + z1) * 0.5;
+
+      let runStart: number | null = null;
+      for (let ix = 0; ix < xArr.length - 1; ix++) {
+        const x0 = xArr[ix];
+        const x1 = xArr[ix + 1];
+        if (x1 - x0 < 0.02) continue;
+        const xMid = (x0 + x1) * 0.5;
+
+        const inside = cutouts.some(
+          (c) => xMid > c.minX + 0.005 && xMid < c.maxX - 0.005 && zMid > c.minZ + 0.005 && zMid < c.maxZ - 0.005
+        );
+
+        if (!inside) {
+          if (runStart === null) runStart = x0;
+        } else if (runStart !== null) {
+          this.addBlock(runStart, x0, deckMinY, deckMaxY, z0, z1, mat, {
+            collide: true,
+            climbable: true,
+            blocksWater
+          });
+          runStart = null;
+        }
+      }
+      if (runStart !== null) {
+        this.addBlock(runStart, xArr[xArr.length - 1], deckMinY, deckMaxY, z0, z1, mat, {
+          collide: true,
+          climbable: true,
+          blocksWater
+        });
+      }
+    }
+
+    if (copingHeight > 0.01) {
+      for (const c of cutouts) {
+        const cw = copingWidth;
+        const ch = copingHeight;
+        this.addBlock(c.minX - cw, c.maxX + cw, deckMaxY, deckMaxY + ch, c.minZ - cw, c.minZ, copingMat, { collide: true, climbable: true, blocksWater: false });
+        this.addBlock(c.minX - cw, c.maxX + cw, deckMaxY, deckMaxY + ch, c.maxZ, c.maxZ + cw, copingMat, { collide: true, climbable: true, blocksWater: false });
+        this.addBlock(c.minX - cw, c.minX, deckMaxY, deckMaxY + ch, c.minZ, c.maxZ, copingMat, { collide: true, climbable: true, blocksWater: false });
+        this.addBlock(c.maxX, c.maxX + cw, deckMaxY, deckMaxY + ch, c.minZ, c.maxZ, copingMat, { collide: true, climbable: true, blocksWater: false });
+      }
+    }
+  }
+
+  addMirroredCofferedCeiling(params: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    ceilingY: number;
+    cofferDepth: number;
+    cutouts: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+    openShafts?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+    mat?: THREE.Material;
+    litCoffers?: boolean;
+    cofferLightColor?: THREE.Color;
+  }): void {
+    const {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      ceilingY,
+      cofferDepth,
+      cutouts,
+      openShafts = [],
+      mat = this.materials.whiteTile,
+      litCoffers = true,
+      cofferLightColor = new THREE.Color(1.85, 1.82, 1.66)
+    } = params;
+
+    const allHoles = [...cutouts, ...openShafts];
+    this.addCeilingWithCutouts(
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      ceilingY,
+      allHoles.map((c) => ({
+        cx: (c.minX + c.maxX) * 0.5,
+        cz: (c.minZ + c.maxZ) * 0.5,
+        w: c.maxX - c.minX,
+        d: c.maxZ - c.minZ
+      })),
+      mat
+    );
+
+    const wallT = 0.42;
+    const panelMat = litCoffers
+      ? new THREE.MeshBasicMaterial({ color: cofferLightColor, toneMapped: false })
+      : null;
+    if (panelMat) this.disposables.push(panelMat);
+
+    // Build recessed side cheeks + individual top caps ONLY over recessed coffers (never sealing openShafts!)
+    for (const c of cutouts) {
+      this.addBlock(c.minX - wallT, c.minX, ceilingY + 0.72, ceilingY + cofferDepth, c.minZ, c.maxZ, mat, { collide: false, castShadow: false });
+      this.addBlock(c.maxX, c.maxX + wallT, ceilingY + 0.72, ceilingY + cofferDepth, c.minZ, c.maxZ, mat, { collide: false, castShadow: false });
+      this.addBlock(c.minX - wallT, c.maxX + wallT, ceilingY + 0.72, ceilingY + cofferDepth, c.minZ - wallT, c.minZ, mat, { collide: false, castShadow: false });
+      this.addBlock(c.minX - wallT, c.maxX + wallT, ceilingY + 0.72, ceilingY + cofferDepth, c.maxZ, c.maxZ + wallT, mat, { collide: false, castShadow: false });
+      this.addBlock(c.minX - wallT, c.maxX + wallT, ceilingY + cofferDepth, ceilingY + cofferDepth + 0.42, c.minZ - wallT, c.maxZ + wallT, mat, {
+        collide: false,
+        blocksWater: false,
+        castShadow: false
+      });
+
+      if (panelMat) {
+        const pw = Math.max(1.0, (c.maxX - c.minX) * 0.72);
+        const pd = Math.max(1.0, (c.maxZ - c.minZ) * 0.72);
+        const pGeo = new THREE.PlaneGeometry(pw, pd);
+        pGeo.rotateX(Math.PI / 2);
+        this.disposables.push(pGeo);
+        const pMesh = new THREE.Mesh(pGeo, panelMat);
+        pMesh.position.set((c.minX + c.maxX) * 0.5, ceilingY + cofferDepth - 0.04, (c.minZ + c.maxZ) * 0.5);
+        this.group.add(pMesh);
+      }
+    }
+  }
+
   addCeilingWithCutouts(
     minX: number,
     maxX: number,
@@ -2377,6 +3274,221 @@ export class PoolLevelBuilder {
     }
   }
 
+  optimizeStaticMeshes(): void {
+    this.group.updateMatrixWorld(true);
+
+    interface MergeCandidate {
+      mesh: THREE.Mesh;
+      parent: THREE.Object3D;
+      cx: number;
+      cz: number;
+      minY: number;
+      maxY: number;
+    }
+
+    const candidates: MergeCandidate[] = [];
+    const emptyGroupsToClean: THREE.Group[] = [];
+    const tempBox = new THREE.Box3();
+    const instMatrix = new THREE.Matrix4();
+    const instBox = new THREE.Box3();
+
+    const collectFrom = (container: THREE.Object3D) => {
+      for (const child of container.children) {
+        if (child instanceof THREE.InstancedMesh) {
+          if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+          const gBox = child.geometry.boundingBox;
+          if (gBox && child.count > 0) {
+            let minY = Infinity;
+            let maxY = -Infinity;
+            for (let i = 0; i < child.count; i++) {
+              child.getMatrixAt(i, instMatrix);
+              instMatrix.premultiply(child.matrixWorld);
+              instBox.copy(gBox).applyMatrix4(instMatrix);
+              if (instBox.min.y < minY) minY = instBox.min.y;
+              if (instBox.max.y > maxY) maxY = instBox.max.y;
+            }
+            child.userData.worldMinY = minY;
+            child.userData.worldMaxY = maxY;
+          }
+          continue;
+        }
+
+        if (child instanceof THREE.Group && child.userData.staticMergeableGroup === true) {
+          collectFrom(child);
+          emptyGroupsToClean.push(child);
+          continue;
+        }
+
+        if (
+          child instanceof THREE.Mesh &&
+          child.visible &&
+          !Array.isArray(child.material) &&
+          !(child.material instanceof THREE.ShaderMaterial) &&
+          !child.material.transparent &&
+          child.geometry &&
+          child.geometry.attributes.position
+        ) {
+          if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+          tempBox.copy(child.geometry.boundingBox!).applyMatrix4(child.matrixWorld);
+          candidates.push({
+            mesh: child,
+            parent: container,
+            cx: (tempBox.min.x + tempBox.max.x) * 0.5,
+            cz: (tempBox.min.z + tempBox.max.z) * 0.5,
+            minY: tempBox.min.y,
+            maxY: tempBox.max.y
+          });
+        }
+      }
+    };
+
+    collectFrom(this.group);
+
+    const SECTOR_SIZE = 56.0;
+    const buckets = new Map<string, MergeCandidate[]>();
+    for (const c of candidates) {
+      const mat = c.mesh.material as THREE.Material;
+      // Keep massive horizon slabs standalone so local sectors stay tight for frustum culling
+      const geoBox = c.mesh.geometry.boundingBox!;
+      const span = Math.max(geoBox.max.x - geoBox.min.x, geoBox.max.z - geoBox.min.z);
+      if (span > 180) {
+        c.mesh.userData.worldMinY = c.minY;
+        c.mesh.userData.worldMaxY = c.maxY;
+        continue;
+      }
+      const bx = Math.floor(c.cx / SECTOR_SIZE);
+      const bz = Math.floor(c.cz / SECTOR_SIZE);
+      const key = `${mat.uuid}|${c.mesh.castShadow ? 1 : 0}|${c.mesh.receiveShadow ? 1 : 0}|${bx}|${bz}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(c);
+    }
+
+    const vPos = new THREE.Vector3();
+    const vNorm = new THREE.Vector3();
+    const normalMat = new THREE.Matrix3();
+
+    for (const list of buckets.values()) {
+      if (list.length < 2) {
+        list[0].mesh.userData.worldMinY = list[0].minY;
+        list[0].mesh.userData.worldMaxY = list[0].maxY;
+        continue;
+      }
+
+      let totalVerts = 0;
+      let totalIndices = 0;
+      let needsColor = false;
+      let needsUv = false;
+
+      for (const item of list) {
+        const g = item.mesh.geometry;
+        const vCount = g.attributes.position.count;
+        totalVerts += vCount;
+        totalIndices += g.index ? g.index.count : vCount;
+        if (g.attributes.color) needsColor = true;
+        if (g.attributes.uv) needsUv = true;
+      }
+
+      const posArr = new Float32Array(totalVerts * 3);
+      const normArr = new Float32Array(totalVerts * 3);
+      const uvArr = needsUv ? new Float32Array(totalVerts * 2) : null;
+      const colArr = needsColor ? new Float32Array(totalVerts * 3) : null;
+      const idxArr = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+      let vOffset = 0;
+      let iOffset = 0;
+      let bucketMinY = Infinity;
+      let bucketMaxY = -Infinity;
+
+      for (const item of list) {
+        const m = item.mesh;
+        const g = m.geometry;
+        if (!g.attributes.normal) g.computeVertexNormals();
+
+        const srcPos = g.attributes.position;
+        const srcNorm = g.attributes.normal;
+        const srcUv = g.attributes.uv;
+        const srcCol = g.attributes.color;
+        const vCount = srcPos.count;
+
+        const mw = m.matrixWorld;
+        normalMat.getNormalMatrix(mw);
+
+        for (let i = 0; i < vCount; i++) {
+          vPos.fromBufferAttribute(srcPos, i).applyMatrix4(mw);
+          const pBase = (vOffset + i) * 3;
+          posArr[pBase] = vPos.x;
+          posArr[pBase + 1] = vPos.y;
+          posArr[pBase + 2] = vPos.z;
+
+          if (vPos.y < bucketMinY) bucketMinY = vPos.y;
+          if (vPos.y > bucketMaxY) bucketMaxY = vPos.y;
+
+          vNorm.fromBufferAttribute(srcNorm, i).applyMatrix3(normalMat).normalize();
+          normArr[pBase] = vNorm.x;
+          normArr[pBase + 1] = vNorm.y;
+          normArr[pBase + 2] = vNorm.z;
+
+          if (uvArr) {
+            const uBase = (vOffset + i) * 2;
+            uvArr[uBase] = srcUv ? srcUv.getX(i) : 0;
+            uvArr[uBase + 1] = srcUv ? srcUv.getY(i) : 0;
+          }
+
+          if (colArr) {
+            colArr[pBase] = srcCol ? srcCol.getX(i) : 0.96;
+            colArr[pBase + 1] = srcCol ? srcCol.getY(i) : 0.96;
+            colArr[pBase + 2] = srcCol ? srcCol.getZ(i) : 0.96;
+          }
+        }
+
+        if (g.index) {
+          const srcIdx = g.index;
+          const iCount = srcIdx.count;
+          for (let i = 0; i < iCount; i++) {
+            idxArr[iOffset + i] = srcIdx.getX(i) + vOffset;
+          }
+          iOffset += iCount;
+        } else {
+          for (let i = 0; i < vCount; i++) {
+            idxArr[iOffset + i] = vOffset + i;
+          }
+          iOffset += vCount;
+        }
+
+        vOffset += vCount;
+        item.parent.remove(m);
+      }
+
+      const mergedGeo = new THREE.BufferGeometry();
+      mergedGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+      if (uvArr) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+      if (colArr) mergedGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+      mergedGeo.setIndex(new THREE.BufferAttribute(idxArr, 1));
+      mergedGeo.computeBoundingSphere();
+      mergedGeo.computeBoundingBox();
+      this.disposables.push(mergedGeo);
+
+      const proto = list[0].mesh;
+      const mergedMesh = new THREE.Mesh(mergedGeo, proto.material);
+      mergedMesh.castShadow = proto.castShadow;
+      mergedMesh.receiveShadow = proto.receiveShadow;
+      mergedMesh.userData.worldMinY = bucketMinY;
+      mergedMesh.userData.worldMaxY = bucketMaxY;
+      this.group.add(mergedMesh);
+    }
+
+    for (const grp of emptyGroupsToClean) {
+      if (grp.children.length === 0 && grp.parent) {
+        grp.parent.remove(grp);
+      }
+    }
+  }
+
   async bakeLevelFieldAsync(
     onProgress?: (t: number) => void,
     customBounds?: {
@@ -2386,6 +3498,7 @@ export class PoolLevelBuilder {
       sizeZ: number;
     }
   ): Promise<LevelFieldData> {
+    this.optimizeStaticMeshes();
     const N = 192;
     let minX = Infinity;
     let maxX = -Infinity;
@@ -2427,6 +3540,24 @@ export class PoolLevelBuilder {
       (b) => b.blocksWater !== false && b.maxY > WATER_LEVEL - 0.04 && b.minY < WATER_LEVEL + 0.6
     );
     const floorBoxes = this.colliders.filter((b) => b.maxY <= WATER_LEVEL + 0.02);
+    const ringFloorBoxes = this.rings.filter((r) => r.maxY <= WATER_LEVEL + 0.02);
+    const ringWaterBlockers = this.rings.filter(
+      (r) => r.blocksWater !== false && r.maxY > WATER_LEVEL - 0.04 && r.minY < WATER_LEVEL + 0.6
+    );
+    const inRingXZ = (wx: number, wz: number, r: ColliderRing): boolean => {
+      const dx = wx - r.cx;
+      const dz = wz - r.cz;
+      const d = Math.hypot(dx, dz);
+      if (d < r.rInner || d > r.rOuter) return false;
+      const start = r.startAngle ?? 0;
+      const end = r.endAngle ?? Math.PI * 2;
+      if (Math.abs(end - start) >= Math.PI * 2 - 0.002) return true;
+      const sMin = Math.min(start, end);
+      const sSpan = Math.abs(end - start);
+      let rel = (Math.atan2(dz, dx) - sMin) % (Math.PI * 2);
+      if (rel < 0) rel += Math.PI * 2;
+      return rel <= sSpan;
+    };
     const lowCeilings = this.colliders.filter((b) => b.minY > 1.8 && b.minY < 7.2 && b.maxX - b.minX < 280);
 
     const rowChunk = 32;
@@ -2445,6 +3576,12 @@ export class PoolLevelBuilder {
               if (b.maxY > floorY) floorY = b.maxY;
             }
           }
+          for (let k = 0; k < ringFloorBoxes.length; k++) {
+            const r = ringFloorBoxes[k];
+            if (r.maxY > floorY && inRingXZ(wx, wz, r)) {
+              floorY = r.maxY;
+            }
+          }
 
           let blocked = false;
           for (let k = 0; k < waterBlockers.length; k++) {
@@ -2452,6 +3589,14 @@ export class PoolLevelBuilder {
             if (wx >= b.minX && wx <= b.maxX && wz >= b.minZ && wz <= b.maxZ) {
               blocked = true;
               break;
+            }
+          }
+          if (!blocked) {
+            for (let k = 0; k < ringWaterBlockers.length; k++) {
+              if (inRingXZ(wx, wz, ringWaterBlockers[k])) {
+                blocked = true;
+                break;
+              }
             }
           }
           if (!blocked) {

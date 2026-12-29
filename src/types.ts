@@ -25,6 +25,19 @@ export interface ColliderCylinder {
   openings?: Array<{ angle: number; halfArc: number; minY: number; maxY: number }>;
 }
 
+export interface ColliderRing {
+  cx: number;
+  cz: number;
+  rInner: number;
+  rOuter: number;
+  minY: number;
+  maxY: number;
+  startAngle?: number;
+  endAngle?: number;
+  climbable?: boolean;
+  blocksWater?: boolean;
+}
+
 export interface LadderZone {
   x: number;
   z: number;
@@ -78,7 +91,10 @@ export interface LevelFieldData {
   gridRes?: number;
 }
 
+export type WaterAgitationLevel = 0 | 1 | 2 | 3;
+
 export interface WaterVisualStyle {
+  agitationLevel?: WaterAgitationLevel;
   absorption: [number, number, number];
   deepColor: [number, number, number];
   shallowColor: [number, number, number];
@@ -107,14 +123,24 @@ export type EnvPreset =
   | 'abyss-courtyard'
   | 'silo-purgatory'
   | 'azure-horizon'
-  | 'basilica-zenith';
+  | 'basilica-zenith'
+  | 'infinite-grid'
+  | 'aqueduct-canal'
+  | 'warm-emerald'
+  | 'golden-gallery'
+  | 'monolith-chasm';
 
 export type AudioProfile =
   | 'stage01-glass-halls'
   | 'stage02-perforated-abyss'
   | 'stage03-sunken-purgatory'
   | 'stage04-azure-spires'
-  | 'stage05-abyssal-basilica';
+  | 'stage05-abyssal-basilica'
+  | 'stage06-emerald-spiral'
+  | 'stage07-sunlit-maze'
+  | 'stage08-slanted-skylights'
+  | 'stage09-coffered-plunge'
+  | 'stage10-monolithic-chasm';
 
 export interface LevelEnvironmentStyle {
   fogColor: number;
@@ -134,6 +160,7 @@ export interface LevelEnvironmentStyle {
   glassGlowIntensity?: number;
   ssaoIntensity?: number;
   bloomIntensity?: number;
+  cameraFar?: number;
   audioProfile: AudioProfile;
   hasSkyDome?: boolean;
   skyTopColor?: number;
@@ -161,6 +188,7 @@ export interface BuiltLevel {
   group: THREE.Group;
   colliders: ColliderBox[];
   cylinders: ColliderCylinder[];
+  rings?: ColliderRing[];
   ladders: LadderZone[];
   currents: WaterCurrentZone[];
   zones: ZoneDefinition[];
@@ -194,5 +222,8 @@ export interface PlayerStateSnapshot {
   flashlightOn: boolean;
   zoneLabel: string;
   wetLensIntensity: number;
+  wetLensElapsed?: number;
+  waterAgitation?: number;
+  cameraMotionOffset?: { x: number; y: number; pitch: number; roll: number };
   estimatedLuminance: number;
 }

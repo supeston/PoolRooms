@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   ColliderBox,
   ColliderCylinder,
+  ColliderRing,
   LadderZone,
   PlayerMotionState,
   PlayerStateSnapshot,
@@ -40,6 +41,21 @@ function normalizeAngleDiff(a: number, b: number): number {
   return d;
 }
 
+// Exact critically damped response, including the initial velocity of a footfall or impact.
+class CameraSpring {
+  value = 0;
+  velocity = 0;
+
+  advance(target: number, omega: number, dt: number): number {
+    const displacement = this.value - target;
+    const initial = this.velocity + omega * displacement;
+    const decay = Math.exp(-omega * dt);
+    this.velocity = (this.velocity - omega * initial * dt) * decay;
+    this.value = target + (displacement + initial * dt) * decay;
+    return this.value;
+  }
+}
+
 export class BodycamPlayerController {
   readonly camera: THREE.PerspectiveCamera;
   readonly flashlight: THREE.SpotLight;
@@ -50,6 +66,7 @@ export class BodycamPlayerController {
 
   private colliders: ColliderBox[];
   private cylinders: ColliderCylinder[];
+  private rings: ColliderRing[] = [];
   private ladders: LadderZone[];
   private currents: WaterCurrentZone[];
   private zones: ZoneDefinition[];
@@ -65,8 +82,14 @@ export class BodycamPlayerController {
 
   private smoothedYawVel = 0;
   private smoothedPitchVel = 0;
-  private smoothedRoll = 0;
-  private visualYOffset = 0;
+  private readonly head = {
+    lift: new CameraSpring(), sway: new CameraSpring(), pitch: new CameraSpring(),
+    roll: new CameraSpring(), stair: new CameraSpring(), impact: new CameraSpring()
+  };
+  private submergedTime = 0;
+  private deepestEye = 0;
+  private wetLensElapsed = 0;
+  private wetPeak = 0;
   private bobPhase = 0;
   private stepAccum = 0;
   private stepParity = 1;
@@ -129,12 +152,14 @@ export class BodycamPlayerController {
     ladders: LadderZone[],
     currents: WaterCurrentZone[],
     zones: ZoneDefinition[],
-    callbacks: PlayerControllerCallbacks = {}
+    callbacks: PlayerControllerCallbacks = {},
+    rings: ColliderRing[] = []
   ) {
     this.camera = camera;
     this.domElement = domElement;
     this.colliders = colliders;
     this.cylinders = cylinders;
+    this.rings = rings;
     this.ladders = ladders;
     this.currents = currents;
     this.zones = zones;
@@ -182,10 +207,12 @@ export class BodycamPlayerController {
     zones: ZoneDefinition[],
     spawnPosition: THREE.Vector3,
     spawnYaw: number,
-    defaultFlashlightOn: boolean
+    defaultFlashlightOn: boolean,
+    rings: ColliderRing[] = []
   ): void {
     this.colliders = colliders;
     this.cylinders = cylinders;
+    this.rings = rings;
     this.ladders = ladders;
     this.currents = currents;
     this.zones = zones;
@@ -203,7 +230,10 @@ export class BodycamPlayerController {
     this.ladderCamOffsetY = 0;
     this.ladderCamRoll = 0;
     this.ladderCamPitch = 0;
-    this.visualYOffset = 0;
+    for (const spring of Object.values(this.head)) spring.value = spring.velocity = 0;
+    this.smoothedYawVel = this.smoothedPitchVel = this.bobPhase = 0;
+    this.ladderCyclePhase = this.ladderStepCount = this.swimPulse = 0;
+    this.submergedTime = this.deepestEye = this.wetPeak = this.wetLensElapsed = 0;
     this.grounded = false;
     this.wasInWater = false;
     this.wasUnderwater = false;
@@ -213,8 +243,10 @@ export class BodycamPlayerController {
     this.swimStrokeAccum = 0;
     this.flashlightOn = defaultFlashlightOn;
     this.flashlightBlend = defaultFlashlightOn ? 1 : 0;
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     this.camera.position.set(spawnPosition.x, spawnPosition.y + EYE_HEIGHT, spawnPosition.z);
     this.flashlightLagPos.copy(this.camera.position);
+    this.camera.getWorldDirection(this.flashlightLagDir);
   }
 
   setPlayingState(playing: boolean): void {
@@ -342,6 +374,58 @@ export class BodycamPlayerController {
     return null;
   }
 
+  private isAngleInRing(ang: number, r: ColliderRing, padAng = 0): boolean {
+    const start = r.startAngle ?? 0;
+    const end = r.endAngle ?? Math.PI * 2;
+    const span = end - start;
+    if (Math.abs(span) >= Math.PI * 2 - 0.002) return true;
+    const sMin = Math.min(start, end) - padAng;
+    const sSpan = Math.abs(span) + padAng * 2;
+    let rel = (ang - sMin) % (Math.PI * 2);
+    if (rel < 0) rel += Math.PI * 2;
+    return rel <= sSpan;
+  }
+
+  private resolveRings(): void {
+    const feetY = this.position.y + 0.02;
+    const headY = this.position.y + PLAYER_HEIGHT;
+
+    for (let i = 0; i < this.rings.length; i++) {
+      const r = this.rings[i];
+      if (headY <= r.minY || feetY >= r.maxY) continue;
+
+      const dx = this.position.x - r.cx;
+      const dz = this.position.z - r.cz;
+      const dist = Math.hypot(dx, dz);
+      if (dist + PLAYER_RADIUS <= r.rInner || dist - PLAYER_RADIUS >= r.rOuter) continue;
+
+      const ang = Math.atan2(dz, dx);
+      const padAng = PLAYER_RADIUS / Math.max(1.0, dist);
+      if (!this.isAngleInRing(ang, r, padAng)) continue;
+
+      const stepDelta = r.maxY - this.position.y;
+      if (
+        stepDelta > 0 &&
+        stepDelta <= STEP_HEIGHT &&
+        !this.overlapsBox(this.position.x, r.maxY + 0.005, this.position.z)
+      ) {
+        this.position.y = r.maxY;
+        continue;
+      }
+
+      const midR = (r.rInner + r.rOuter) * 0.5;
+      const nx = dist > 1e-5 ? dx / dist : 1;
+      const nz = dist > 1e-5 ? dz / dist : 0;
+      if (r.rInner > 0.01 && dist < midR) {
+        this.position.x = r.cx + nx * (r.rInner - PLAYER_RADIUS);
+        this.position.z = r.cz + nz * (r.rInner - PLAYER_RADIUS);
+      } else {
+        this.position.x = r.cx + nx * (r.rOuter + PLAYER_RADIUS);
+        this.position.z = r.cz + nz * (r.rOuter + PLAYER_RADIUS);
+      }
+    }
+  }
+
   private resolveCylinders(): void {
     const feetY = this.position.y + 0.04;
     const headY = this.position.y + PLAYER_HEIGHT;
@@ -437,7 +521,39 @@ export class BodycamPlayerController {
       }
     }
 
-    if (!bestLedge) return false;
+    if (!bestLedge) {
+      let bestRing: ColliderRing | null = null;
+      let bestRingTop = -Infinity;
+      for (let i = 0; i < this.rings.length; i++) {
+        const r = this.rings[i];
+        if (r.climbable === false) continue;
+        const dx = probeX - r.cx;
+        const dz = probeZ - r.cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist < r.rInner - 0.16 || dist > r.rOuter + 0.16) continue;
+        if (!this.isAngleInRing(Math.atan2(dz, dx), r, 0.04)) continue;
+        const rise = r.maxY - this.position.y;
+        if (rise >= STEP_HEIGHT * 0.82 && rise <= MAX_MANTLE_HEIGHT && r.maxY > bestRingTop) {
+          bestRingTop = r.maxY;
+          bestRing = r;
+        }
+      }
+      if (!bestRing) return false;
+      const landX = this.position.x + this.forwardVec.x * 0.72;
+      const landZ = this.position.z + this.forwardVec.z * 0.72;
+      const landY = bestRing.maxY + 0.01;
+      if (this.overlapsBox(landX, landY, landZ)) return false;
+      const fromWater = this.waterDepthAtFeet > 0.25;
+      this.mantling = true;
+      this.mantleFromLadder = false;
+      this.mantleDuration = fromWater ? 0.52 : 0.44;
+      this.mantleElapsed = 0;
+      this.mantleStart.copy(this.position);
+      this.mantleEnd.set(landX, landY, landZ);
+      this.velocity.set(0, 0, 0);
+      this.callbacks.onMantle?.(fromWater);
+      return true;
+    }
 
     const landX = THREE.MathUtils.clamp(
       this.position.x + this.forwardVec.x * 0.68,
@@ -509,10 +625,11 @@ export class BodycamPlayerController {
     }
 
     this.resolveCylinders();
+    this.resolveRings();
 
     const stepped = this.position.y - prevY;
     if (stepped > 0.005) {
-      this.visualYOffset -= stepped;
+      this.head.stair.value = Math.max(-.48, this.head.stair.value - stepped);
     }
   }
 
@@ -535,7 +652,29 @@ export class BodycamPlayerController {
           }
         }
       }
+      for (let i = 0; i < this.rings.length; i++) {
+        const r = this.rings[i];
+        const dx = this.position.x - r.cx;
+        const dz = this.position.z - r.cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist + PLAYER_RADIUS * 0.85 >= r.rInner && dist - PLAYER_RADIUS * 0.85 <= r.rOuter) {
+          if (this.isAngleInRing(Math.atan2(dz, dx), r, PLAYER_RADIUS / Math.max(1.0, dist))) {
+            if (r.maxY <= this.position.y + 0.09 && r.maxY >= nextY - 0.001) {
+              if (r.maxY > bestFloor) bestFloor = r.maxY;
+            }
+          }
+        }
+      }
       if (bestFloor > -Infinity) {
+        if (this.velocity.y < -1.8) {
+          const force = Math.min(1, (-this.velocity.y - 1.8) / 5.5);
+          const wet = this.waterDepthAtFeet > .06;
+          this.head.impact.velocity -= force * (wet ? .94 : 3.35);
+          this.head.pitch.velocity -= force * (wet ? .12 : .48);
+          this.head.roll.velocity += this.stepParity * force * (wet ? .035 : .16);
+        }
+        const correction = bestFloor - this.position.y;
+        if (correction > .005) this.head.stair.value -= correction;
         this.position.y = bestFloor;
         this.velocity.y = 0;
         this.grounded = true;
@@ -551,6 +690,19 @@ export class BodycamPlayerController {
         if (maxX > b.minX && minX < b.maxX && maxZ > b.minZ && minZ < b.maxZ) {
           if (b.minY >= headNow - 0.08 && b.minY <= headNext + 0.001) {
             if (b.minY < lowestCeiling) lowestCeiling = b.minY;
+          }
+        }
+      }
+      for (let i = 0; i < this.rings.length; i++) {
+        const r = this.rings[i];
+        const dx = this.position.x - r.cx;
+        const dz = this.position.z - r.cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist + PLAYER_RADIUS * 0.85 >= r.rInner && dist - PLAYER_RADIUS * 0.85 <= r.rOuter) {
+          if (this.isAngleInRing(Math.atan2(dz, dx), r, PLAYER_RADIUS / Math.max(1.0, dist))) {
+            if (r.minY >= headNow - 0.08 && r.minY <= headNext + 0.001) {
+              if (r.minY < lowestCeiling) lowestCeiling = r.minY;
+            }
           }
         }
       }
@@ -574,6 +726,19 @@ export class BodycamPlayerController {
       if (maxX > b.minX && minX < b.maxX && maxZ > b.minZ && minZ < b.maxZ) {
         if (b.maxY <= this.position.y + 0.25 && b.maxY > best) {
           best = b.maxY;
+        }
+      }
+    }
+    for (let i = 0; i < this.rings.length; i++) {
+      const r = this.rings[i];
+      const dx = this.position.x - r.cx;
+      const dz = this.position.z - r.cz;
+      const dist = Math.hypot(dx, dz);
+      if (dist + PLAYER_RADIUS * 0.8 >= r.rInner && dist - PLAYER_RADIUS * 0.8 <= r.rOuter) {
+        if (this.isAngleInRing(Math.atan2(dz, dx), r, PLAYER_RADIUS / Math.max(1.0, dist))) {
+          if (r.maxY <= this.position.y + 0.25 && r.maxY > best) {
+            best = r.maxY;
+          }
         }
       }
     }
@@ -636,29 +801,28 @@ export class BodycamPlayerController {
     const waterColumnDepth = localWaterY - floorY;
     this.waterDepthAtFeet = Math.max(0, localWaterY - this.position.y);
     const eyeWorldY = this.position.y + EYE_HEIGHT;
-    this.isUnderwater = eyeWorldY < localWaterY - 0.03;
-
-    if (!this.wasUnderwater && this.isUnderwater) {
-      this.callbacks.onSubmerge?.(Math.abs(this.velocity.y) + 1.0);
-      this.callbacks.onRipple?.(this.position.x, this.position.z, 0.9, 0.55);
-    } else if (this.wasUnderwater && !this.isUnderwater) {
-      this.wetLensIntensity = 1.0;
+    const eyeDepth = localWaterY - eyeWorldY;
+    this.isUnderwater = eyeDepth > (this.wasUnderwater ? -.015 : .03);
+    if (this.isUnderwater) {
+      if (!this.wasUnderwater) {
+        this.callbacks.onSubmerge?.(Math.abs(this.velocity.y) + 1.0);
+        this.callbacks.onRipple?.(this.position.x, this.position.z, .9, .55);
+      }
+      this.submergedTime += clampedDt;
+      this.deepestEye = Math.max(this.deepestEye, eyeDepth);
+      this.wetPeak = this.wetLensElapsed = 0;
+    } else if (this.wasUnderwater) {
+      this.wetPeak = .45 + .30 * (1 - Math.exp(-this.submergedTime * .9))
+        + .25 * (1 - Math.exp(-this.deepestEye * 1.5));
+      this.submergedTime = this.deepestEye = this.wetLensElapsed = 0;
+      this.head.impact.velocity += .86 + .92 * this.wetPeak;
+      this.head.pitch.velocity += .28 * this.wetPeak;
       this.callbacks.onEmerge?.();
-      this.callbacks.onRipple?.(this.position.x, this.position.z, 1.0, 0.58);
-    } else if (
-      !this.isUnderwater &&
-      localWaterY > WATER_LEVEL + 0.24 &&
-      this.position.y < localWaterY + 0.45
-    ) {
-      this.wetLensIntensity = Math.max(this.wetLensIntensity, 0.52);
+      this.callbacks.onRipple?.(this.position.x, this.position.z, 1, .58);
+    } else {
+      this.wetLensElapsed += clampedDt;
     }
     this.wasUnderwater = this.isUnderwater;
-
-    if (this.isUnderwater) {
-      this.wetLensIntensity = 0;
-    } else if (this.wetLensIntensity > 0) {
-      this.wetLensIntensity = Math.max(0, this.wetLensIntensity - clampedDt * 0.22);
-    }
 
     const nearbyLadder = this.findNearbyLadder();
     this.nearLadder = nearbyLadder !== null;
@@ -698,11 +862,17 @@ export class BodycamPlayerController {
       const impact = THREE.MathUtils.clamp(Math.abs(this.velocity.y) / 6.0, 0.35, 1.0);
       this.callbacks.onWaterSplash?.(impact);
       this.callbacks.onRipple?.(this.position.x, this.position.z, 0.95 + impact * 0.55, 0.58);
-      if (impact > 0.5) {
-        this.wetLensIntensity = Math.max(this.wetLensIntensity, impact * 0.6);
+      this.head.impact.velocity -= impact * 1.26;
+      this.head.pitch.velocity -= impact * .15;
+      if (impact > .5 && !this.isUnderwater && this.wetLensIntensity < impact * .33) {
+        this.wetPeak = impact * .33;
+        this.wetLensElapsed = 0;
       }
     }
     this.wasInWater = nowInWater;
+    const dryTime = 2.45 + 1.5 * this.wetPeak;
+    this.wetLensIntensity = this.wetPeak *
+      (1 - THREE.MathUtils.smoothstep(this.wetLensElapsed, .25, dryTime));
 
     let mantlePitchOffset = 0;
     let mantleRollOffset = 0;
@@ -869,6 +1039,8 @@ export class BodycamPlayerController {
       if (ascend && this.isPlaying) {
         if ((this.grounded || this.velocity.y > -2.5) && this.tryStartMantle()) {
         } else if (this.grounded) {
+          this.head.impact.velocity -= isWading ? .42 : .85;
+          this.head.pitch.velocity += .12;
           this.velocity.y = isWading ? THREE.MathUtils.lerp(5.25, 4.05, depthNorm) : 5.8;
           this.grounded = false;
           if (isWading) {
@@ -918,6 +1090,7 @@ export class BodycamPlayerController {
         if (this.stepAccum >= 1.48) {
           this.stepAccum = 0;
           this.stepParity = -this.stepParity;
+          this.head.impact.velocity -= .17;
           this.callbacks.onWadeStep?.(horizSpeed, this.waterDepthAtFeet, this.stepParity);
           this.callbacks.onRipple?.(
             this.position.x,
@@ -936,6 +1109,8 @@ export class BodycamPlayerController {
           this.stepAccum = 0;
           this.stepParity = -this.stepParity;
           const isDampTile = this.position.y - localWaterY < 0.85;
+          this.head.impact.velocity -= sprint ? .51 : .32;
+          this.head.roll.velocity -= this.stepParity * .042;
           this.callbacks.onFootstep?.(horizSpeed, isDampTile, this.stepParity);
         }
       }
@@ -947,53 +1122,57 @@ export class BodycamPlayerController {
     this.ladderCamRoll = THREE.MathUtils.lerp(this.ladderCamRoll, targetLadderRoll, ladderCamSmooth);
     this.ladderCamPitch = THREE.MathUtils.lerp(this.ladderCamPitch, targetLadderPitch, ladderCamSmooth);
 
-    this.visualYOffset *= Math.exp(-14.5 * clampedDt);
-
-    let bobY = this.ladderCamOffsetY;
-    let bobX = this.ladderCamOffsetX;
-    let bobRoll = this.ladderCamRoll;
-    if (this.motionState === 'swimming' || this.motionState === 'underwater') {
-      bobY = Math.sin(elapsedTime * 1.75) * 0.044;
-      bobX = Math.cos(elapsedTime * 1.05) * 0.028;
-      bobRoll = Math.sin(elapsedTime * 1.25) * 0.018 + wavePhys.surgeVx * 0.012;
-    } else if (
-      this.grounded &&
-      (this.motionState === 'dry' || this.motionState === 'wading') &&
-      horizSpeed > 0.2
-    ) {
-      const bobFreq = this.motionState === 'wading' ? 6.4 : sprint ? 11.2 : 8.2;
-      this.bobPhase += clampedDt * bobFreq * Math.min(1.15, horizSpeed / 3.3);
-      const bobAmp =
-        Math.min(1.0, horizSpeed / 3.2) *
-        (this.motionState === 'wading' ? 0.042 : sprint ? 0.046 : 0.03);
-      bobY = Math.sin(this.bobPhase * 2) * bobAmp;
-      bobX = Math.cos(this.bobPhase) * bobAmp * 0.65;
-      bobRoll = Math.cos(this.bobPhase) * (this.motionState === 'wading' ? 0.014 : 0.008);
-    } else if (this.motionState !== 'climbing') {
-      bobY += Math.sin(elapsedTime * 1.25) * 0.006;
+    const head = this.head;
+    const swim = this.motionState === 'swimming' || this.motionState === 'underwater';
+    const wade = this.motionState === 'wading';
+    const stride = this.grounded && !swim && !this.mantling ? Math.min(1, horizSpeed / (wade ? 2 : 3.35)) : 0;
+    const strideLength = wade ? 1.48 : sprint ? 2.15 : 1.72;
+    if (stride > .05) this.bobPhase += Math.PI * horizSpeed * clampedDt / strideLength;
+    const phase = this.bobPhase;
+    const breath = Math.sin(elapsedTime * 1.29 + Math.sin(elapsedTime * .47) * .32);
+    const weight = Math.sin(phase) * stride;
+    const bounce = (-Math.cos(phase * 2) + .12 * Math.sin(phase * 4)) * stride;
+    let lift = this.ladderCamOffsetY + breath * .004 * (1 - stride);
+    let sway = this.ladderCamOffsetX;
+    let tilt = this.ladderCamPitch + mantlePitchOffset + breath * .0014;
+    let roll = this.ladderCamRoll + mantleRollOffset;
+    if (swim) {
+      lift += Math.sin(elapsedTime * 1.75) * .022 + this.swimPulse * .012;
+      sway += Math.cos(elapsedTime * 1.12) * .022;
+      roll += Math.sin(elapsedTime * 1.22) * .006;
+      tilt += this.swimPulse * .006;
+    } else {
+      lift += bounce * (wade ? .021 : sprint ? .046 : .03);
+      sway += weight * (wade ? .039 : sprint ? .032 : .024);
+      roll -= weight * (wade ? .011 : .008);
+      tilt -= bounce * .0035;
     }
-
+    if (swim || wade) {
+      const coupling = (swim ? 1 : .32) * Math.exp(-Math.max(0, eyeDepth) * .83)
+        * (.28 + wavePhys.agitation * .24);
+      const forwardSlope = wavePhys.slopeX * this.forwardVec.x + wavePhys.slopeZ * this.forwardVec.z;
+      const sideSlope = wavePhys.slopeX * this.rightVec.x + wavePhys.slopeZ * this.rightVec.z;
+      lift += coupling * .062 * Math.tanh((localWaterY - WATER_LEVEL) * 3.5);
+      tilt += coupling * .031 * Math.tanh(forwardSlope * 4);
+      roll += coupling * .038 * Math.tanh(sideSlope * 4);
+    }
     this.smoothedYawVel *= Math.exp(-9.2 * clampedDt);
     this.smoothedPitchVel *= Math.exp(-10.0 * clampedDt);
-    const targetRoll =
-      -strafeInput * 0.018 - this.smoothedYawVel * 0.68 + bobRoll + mantleRollOffset;
-    this.smoothedRoll = THREE.MathUtils.lerp(
-      this.smoothedRoll,
-      targetRoll,
-      1 - Math.exp(-10.5 * clampedDt)
-    );
-
+    roll -= strafeInput * .012 + this.smoothedYawVel * (swim ? .44 : .29);
+    tilt -= this.smoothedPitchVel * .18;
+    const response = swim ? 9 : wade ? 14 : 24;
+    const bobX = head.sway.advance(sway, response, clampedDt);
+    const bobY = head.lift.advance(lift, response, clampedDt)
+      + head.stair.advance(0, 22, clampedDt)
+      + head.impact.advance(0, swim || wade ? 13 : 18, clampedDt);
+    const pitch = head.pitch.advance(tilt, swim ? 12 : 22, clampedDt);
+    const bank = head.roll.advance(THREE.MathUtils.clamp(roll, -.05, .05), response, clampedDt);
     this.camera.position.set(
       this.position.x + this.rightVec.x * bobX,
-      this.position.y + EYE_HEIGHT + this.visualYOffset + bobY,
+      this.position.y + EYE_HEIGHT + bobY,
       this.position.z + this.rightVec.z * bobX
     );
-    this.camera.rotation.set(
-      this.pitch + mantlePitchOffset + this.ladderCamPitch - this.smoothedPitchVel * 0.3,
-      this.yaw,
-      this.smoothedRoll,
-      'YXZ'
-    );
+    this.camera.rotation.set(this.pitch + pitch, this.yaw, bank, 'YXZ');
 
     const targetFl = this.flashlightOn ? 1.0 : 0.0;
     this.flashlightBlend += (targetFl - this.flashlightBlend) * (1 - Math.exp(-24.0 * clampedDt));
@@ -1053,6 +1232,9 @@ export class BodycamPlayerController {
       flashlightOn: this.flashlightOn,
       zoneLabel,
       wetLensIntensity: this.wetLensIntensity,
+      wetLensElapsed: this.wetLensElapsed,
+      waterAgitation: wavePhys.agitation,
+      cameraMotionOffset: { x: bobX, y: bobY, pitch, roll: bank },
       estimatedLuminance
     };
   }

@@ -337,6 +337,7 @@ export async function buildStage01GlassBlockHalls(
     fieldData,
     shadowRig,
     waterStyle: {
+      agitationLevel: 1,
       absorption: [0.58, 0.13, 0.14],
       deepColor: [0.02, 0.18, 0.22],
       shallowColor: [0.09, 0.46, 0.50],
@@ -371,6 +372,7 @@ export async function buildStage01GlassBlockHalls(
       glassGlowIntensity: 0.62,
       ssaoIntensity: 0.90,
       bloomIntensity: 0.36,
+      cameraFar: 750,
       audioProfile: 'stage01-glass-halls',
       tileTint: 0xf4f8f9,
       accentTint: 0x7e99a2,

@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import * as THREE from 'three';
 import './style.css';
 import { BuiltLevel, EnvPreset, LevelEnvironmentStyle, ShadowRig, WATER_LEVEL } from './types';
@@ -8,10 +9,15 @@ import { PoolAudioEngine } from './audioEngine';
 import { createPostProcessingPipeline } from './postProcessing';
 
 import { buildStage01GlassBlockHalls } from './levels/stage01GlassBlockHalls';
-import { buildStage02PerforatedAbyss } from './levels/stage02PerforatedAbyss';
+import { buildStage02InfiniteCauseway } from './levels/stage02InfiniteCauseway';
 import { buildStage03SunkenPurgatory } from './levels/stage03SunkenPurgatory';
-import { buildStage04AzureMonolithSpires } from './levels/stage04AzureMonolithSpires';
+import { buildStage04EndlessAqueduct } from './levels/stage04EndlessAqueduct';
 import { buildStage05AbyssalBasilica } from './levels/stage05AbyssalBasilica';
+import { buildStage06EmeraldSpiral } from './levels/stage06EmeraldSpiral';
+import { buildStage07SunlitMaze } from './levels/stage07SunlitMaze';
+import { buildStage08SlantedSkylights } from './levels/stage08SlantedSkylights';
+import { buildStage09CofferedPlunge } from './levels/stage09CofferedPlunge';
+import { buildStage10MonolithicChasm } from './levels/stage10MonolithicChasm';
 
 interface StageRegistryEntry {
   shortName: string;
@@ -24,10 +30,15 @@ interface StageRegistryEntry {
 
 const STAGE_REGISTRY: ReadonlyArray<StageRegistryEntry> = [
   { shortName: 'Glass-Block Halls', tag: 'THRESHOLD', build: buildStage01GlassBlockHalls },
-  { shortName: 'The Perforated Abyss', tag: 'WAVE ATRIUM', build: buildStage02PerforatedAbyss },
+  { shortName: 'The Infinite LED Causeway', tag: 'HORIZON MAZE', build: buildStage02InfiniteCauseway },
   { shortName: 'The Sunken Purgatory', tag: 'ENDLESS SILO', build: buildStage03SunkenPurgatory },
-  { shortName: 'The Azure Monolith Spires', tag: 'OPEN HORIZON', build: buildStage04AzureMonolithSpires },
-  { shortName: 'The Abyssal Basilica', tag: 'CATHEDRAL FINALE', build: buildStage05AbyssalBasilica }
+  { shortName: 'The Endless Aqueduct', tag: 'CANAL GALLERY', build: buildStage04EndlessAqueduct },
+  { shortName: 'The Abyssal Amphitheater', tag: 'ROTUNDA BASILICA', build: buildStage05AbyssalBasilica },
+  { shortName: 'Emerald Spiral Labyrinth', tag: 'HELIX ARCHES', build: buildStage06EmeraldSpiral },
+  { shortName: 'The Sunlit Rounded Maze', tag: 'BULLNOSE COURTS', build: buildStage07SunlitMaze },
+  { shortName: 'Slanted Skylight Galleries', tag: 'PRISM VAULTS', build: buildStage08SlantedSkylights },
+  { shortName: 'Coffered Plunge Pavilion', tag: 'WAFFLE RAMPS', build: buildStage09CofferedPlunge },
+  { shortName: 'The Monolithic Chasm', tag: 'FINALE ABYSS', build: buildStage10MonolithicChasm }
 ];
 
 const nextPaintFrame = (): Promise<void> =>
@@ -49,7 +60,12 @@ function createPresetEnvMap(renderer: THREE.WebGLRenderer, preset: EnvPreset): T
     'abyss-courtyard': { bg: 0x94aab2, wall: 0x98aeb6, bounceFloor: 0x162c32, panel: 0xe6f4f8, grid: true },
     'silo-purgatory': { bg: 0x9cb0b8, wall: 0xa4b6be, bounceFloor: 0x122228, panel: 0xf0f8fc, grid: true },
     'azure-horizon': { bg: 0x8698a4, wall: 0x728896, bounceFloor: 0x1a3040, panel: 0xd4e0e6, grid: false },
-    'basilica-zenith': { bg: 0xb4c0c4, wall: 0xb0bcc0, bounceFloor: 0x6e8c94, panel: 0xfff8ee, grid: false }
+    'basilica-zenith': { bg: 0xb4c0c4, wall: 0xb0bcc0, bounceFloor: 0x6e8c94, panel: 0xfff8ee, grid: false },
+    'infinite-grid': { bg: 0xb2c6d0, wall: 0xb0c2cc, bounceFloor: 0x12242c, panel: 0xf4fbff, grid: true },
+    'aqueduct-canal': { bg: 0xb4c8d0, wall: 0xb2c4cc, bounceFloor: 0x18343c, panel: 0xf2faff, grid: true },
+    'warm-emerald': { bg: 0xc2ccb8, wall: 0xd0d4be, bounceFloor: 0x42886e, panel: 0xfff6dc, grid: false },
+    'golden-gallery': { bg: 0xd4ccb0, wall: 0xded4b8, bounceFloor: 0x4a8262, panel: 0xfff2cc, grid: false },
+    'monolith-chasm': { bg: 0x5c6e78, wall: 0x8296a2, bounceFloor: 0x0e1c24, panel: 0xe8f4fa, grid: false }
   };
 
   const p = palette[preset];
@@ -96,7 +112,7 @@ function createPresetEnvMap(renderer: THREE.WebGLRenderer, preset: EnvPreset): T
   floor.rotation.x = -Math.PI / 2;
   envScene.add(floor);
 
-  const rt = pmrem.fromScene(envScene, 0.045);
+  const rt = pmrem.fromScene(envScene, 0.039);
   panelGeo.dispose();
   wallGeo.dispose();
   floorGeo.dispose();
@@ -428,7 +444,7 @@ async function bootstrap(): Promise<void> {
     74,
     window.innerWidth / window.innerHeight,
     0.08,
-    1200
+    4600
   );
 
   setLoadProgress(6, 'SYNTHESIZING GLAZED PORCELAIN & MOSAIC MAPS...');
@@ -554,6 +570,10 @@ async function bootstrap(): Promise<void> {
     scene.environment = getEnvMap(env.envPreset);
     scene.environmentIntensity = env.envIntensity;
 
+    camera.far = env.cameraFar ?? 4600;
+    skyDome.mesh.scale.setScalar(Math.min(1, camera.far / 1100));
+    camera.updateProjectionMatrix();
+    post.configure(lvl);
     skyDome.configure(env);
     water.applyStyle(ws, lvl.fieldData, lvl.spawnPosition.x, lvl.spawnPosition.z);
 
@@ -564,6 +584,8 @@ async function bootstrap(): Promise<void> {
       causticStrength: ws.causticStrength,
       wallBounceCaustic: ws.wallBounceCaustic,
       waveAmplitude: ws.waveAmplitude,
+      waterAgitation: water.getAgitationLevel(),
+      keyLightDir: lvl.shadowRig?.offset ?? new THREE.Vector3(...ws.sunDirection),
       grimeStrength: env.grimeStrength,
       causticColor: new THREE.Color(env.causticTint ?? 0x7ae8df),
       glassGlowColor: env.glassGlowColor ?? 0xd8eef4,
@@ -577,14 +599,23 @@ async function bootstrap(): Promise<void> {
 
     audio.setProfile(env.audioProfile, lvl.index);
     levelBaseExposure = env.baseExposure;
+    currentExposure = levelBaseExposure;
+    fog.color.copy(airFogColor);
+    fog.density = airFogDensity;
+    if (scene.background instanceof THREE.Color) scene.background.copy(fog.color);
     levelWarmthGrade = env.warmthGrade;
     levelSsaoIntensity = env.ssaoIntensity ?? 0.90;
     levelBloomIntensity = env.bloomIntensity ?? 0.36;
-    levelBaseLuminance = env.hasSkyDome
+    levelBaseLuminance = env.hasSkyDome || env.envPreset === 'monolith-chasm' || env.envPreset === 'silo-purgatory'
       ? 0.62
-      : env.envPreset === 'overcast-mist' || env.envPreset === 'basilica-zenith'
+      : env.envPreset === 'overcast-mist' ||
+          env.envPreset === 'basilica-zenith' ||
+          env.envPreset === 'warm-emerald' ||
+          env.envPreset === 'golden-gallery' ||
+          env.envPreset === 'infinite-grid' ||
+          env.envPreset === 'aqueduct-canal'
         ? 0.56
-        : 0.34;
+        : 0.36;
 
     updateTexelSnappedShadowRig(lvl.shadowRig, lvl.spawnPosition);
     syncActiveLevelButton();
@@ -638,8 +669,24 @@ async function bootstrap(): Promise<void> {
           ladderHint.classList.add('hidden');
         }
       }
-    }
+    },
+    activeLevel.rings ?? []
   );
+
+  function spawnPlayer() {
+    controller.loadLevel(
+      activeLevel.colliders,
+      activeLevel.cylinders,
+      activeLevel.ladders,
+      activeLevel.currents,
+      activeLevel.zones,
+      activeLevel.spawnPosition,
+      activeLevel.spawnYaw,
+      activeLevel.envStyle.defaultFlashlightOn,
+      activeLevel.rings ?? []
+    );
+  }
+  spawnPlayer();
 
   setLoadProgress(88, 'PRE-COMPILING GPU SHADERS...');
   await nextPaintFrame();
@@ -675,7 +722,7 @@ async function bootstrap(): Promise<void> {
   );
   post.render(0.016);
 
-  setLoadProgress(100, 'FIVE-STAGE ARCHIVE READY');
+  setLoadProgress(100, 'TEN-STAGE ARCHIVE READY');
   await nextPaintFrame();
 
   overlay.classList.remove('hidden');
@@ -693,7 +740,7 @@ async function bootstrap(): Promise<void> {
     audio.playLevelTransition();
 
     const targetEntry = STAGE_REGISTRY[nextIndex];
-    transitionStageLabel.textContent = `STAGE 0${nextIndex + 1} · ${targetEntry.shortName.toUpperCase()}`;
+    transitionStageLabel.textContent = `STAGE ${String(nextIndex + 1).padStart(2, '0')} · ${targetEntry.shortName.toUpperCase()}`;
     setTransitionProgress(4, 'PREPARING STAGE TRANSITION...');
 
     if (enterImmediately) {
@@ -720,17 +767,11 @@ async function bootstrap(): Promise<void> {
     setTransitionProgress(80, 'CONFIGURING ACOUSTICS & ENVIRONMENT...');
     await nextPaintFrame();
     applyLevelEnvironment(activeLevel);
+    underwaterBlend = 0;
+    post.update(0, 0, 0, currentExposure, levelWarmthGrade,
+      activeLevel.waterStyle.underwaterFogColor, levelSsaoIntensity, levelBloomIntensity);
 
-    controller.loadLevel(
-      activeLevel.colliders,
-      activeLevel.cylinders,
-      activeLevel.ladders,
-      activeLevel.currents,
-      activeLevel.zones,
-      activeLevel.spawnPosition,
-      activeLevel.spawnYaw,
-      activeLevel.envStyle.defaultFlashlightOn
-    );
+    spawnPlayer();
 
     setTransitionProgress(88, 'PRE-COMPILING STAGE SHADERS...');
     await nextPaintFrame();
@@ -781,7 +822,7 @@ async function bootstrap(): Promise<void> {
     }
     if (e.altKey && e.code.startsWith('Digit')) {
       const digit = parseInt(e.code.replace('Digit', ''), 10);
-      const idx = digit - 1;
+      const idx = digit === 0 ? 9 : digit - 1;
       if (idx >= 0 && idx < STAGE_REGISTRY.length && idx !== activeLevel.index) {
         e.preventDefault();
         void transitionToLevel(idx, controller.playing);
@@ -833,13 +874,7 @@ async function bootstrap(): Promise<void> {
   let lastNearLadder = false;
   const flashlightDir = new THREE.Vector3();
 
-  const animate = () => {
-    requestAnimationFrame(animate);
-    if (simulationPaused || isTransitioning) return;
-
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const elapsed = clock.elapsedTime;
-
+  const renderFrame = (dt: number, elapsed: number, setView?: () => void) => {
     materials.update(elapsed);
     skyDome.update(elapsed);
     activeLevel.update(elapsed, camera.position);
@@ -856,6 +891,7 @@ async function bootstrap(): Promise<void> {
       camera.rotation.x = -0.04 + Math.cos(elapsed * 0.17) * 0.02;
     }
 
+    setView?.();
     updateTexelSnappedShadowRig(activeLevel.shadowRig, camera.position);
 
     if (!isTransitioning && !finaleTriggered && controller.playing) {
@@ -945,7 +981,8 @@ async function bootstrap(): Promise<void> {
       levelWarmthGrade,
       activeLevel.waterStyle.underwaterFogColor,
       levelSsaoIntensity,
-      levelBloomIntensity
+      levelBloomIntensity,
+      snapshot.wetLensElapsed
     );
     post.render(dt);
 
@@ -958,8 +995,24 @@ async function bootstrap(): Promise<void> {
       lastSecondShown = secInt;
       camTime.textContent = formatBodycamTime(secInt);
     }
+    return snapshot;
   };
 
+  if (import.meta.env.DEV && urlParams.has('filmstrip')) {
+    renderer.info.autoReset = false;
+    Object.assign(window, { poolInspector: {
+      renderer, controller, camera, water, materials, post, renderFrame,
+      level: () => activeLevel,
+      ready: () => !isTransitioning
+    } });
+    return;
+  }
+
+  const animate = () => {
+    requestAnimationFrame(animate);
+    if (simulationPaused || isTransitioning) return;
+    renderFrame(Math.min(clock.getDelta(), .05), clock.elapsedTime);
+  };
   animate();
 }
 
