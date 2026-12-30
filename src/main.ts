@@ -456,7 +456,7 @@ async function bootstrap(): Promise<void> {
     airFogColor,
     airFogDensity
   );
-  scene.add(water.mesh);
+  scene.add(water.mesh, water.bathMesh);
 
   const materials = await createPoolMaterialsAsync(water.contact, (frac, label) => {
     setLoadProgress(6 + frac * 38, label);
@@ -881,7 +881,7 @@ async function bootstrap(): Promise<void> {
     const snapshot = controller.update(
       dt,
       elapsed,
-      (x, z, t) => water.sampleWavePhysics(x, z, t),
+      water.sampleWavePhysics,
       levelBaseLuminance
     );
 

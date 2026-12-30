@@ -945,6 +945,7 @@ void main() {
 `;
 
 export interface WavePhysicsSample {
+  surfaceY?: number;
   height: number;
   surgeVx: number;
   surgeVz: number;
@@ -956,6 +957,7 @@ export interface WavePhysicsSample {
 export interface DarkWaterSystem {
   contact: WaterContact;
   mesh: THREE.Mesh;
+  bathMesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   applyStyle: (
     style: WaterVisualStyle,
@@ -967,7 +969,7 @@ export interface DarkWaterSystem {
   getAgitationLevel: () => WaterAgitationLevel;
   getAgitationLabel: () => string;
   sampleWaveHeight: (x: number, z: number, elapsedTime: number) => number;
-  sampleWavePhysics: (x: number, z: number, elapsedTime: number) => WavePhysicsSample;
+  sampleWavePhysics: (x: number, z: number, elapsedTime: number, feetY?: number) => WavePhysicsSample;
   addRipple: (x: number, z: number, strength?: number, radiusMeters?: number) => void;
   update: (
     renderer: THREE.WebGLRenderer,
@@ -1111,6 +1113,23 @@ export function createDarkWaterSystem(
   mesh.renderOrder = 2;
   mesh.frustumCulled = false;
 
+  // The smaller basin shares the scene depth and ripple simulation. Its mirror
+  // needs a different camera origin, but the projected ray directions agree.
+  const bathReflection = reflectionTarget.clone();
+  const bathMaterial = new THREE.ShaderMaterial({
+    vertexShader: WATER_VERTEX_SHADER, fragmentShader: WATER_FRAGMENT_SHADER,
+    uniforms: {
+      ...uniforms, tReflection: { value: bathReflection.texture },
+      uWaveAmp: { value: 0 }, uFieldMap: { value: fallbackField }
+    }
+  });
+  const bathMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 80, 112).rotateX(-Math.PI / 2), bathMaterial);
+  bathMesh.visible = false;
+  bathMesh.renderOrder = 2;
+  const bathFrustum = new THREE.Frustum();
+  const bathProjection = new THREE.Matrix4();
+  const bathAmpScale = .22;
+
   const camRight = new THREE.Vector3();
   const camUp = new THREE.Vector3();
   const camBack = new THREE.Vector3();
@@ -1148,9 +1167,14 @@ export function createDarkWaterSystem(
     uniforms.uAgitationLevel.value = activeLevel;
   };
 
-  const evalPhysicsInternal = (x: number, z: number, elapsedTime: number): WavePhysicsSample => {
+  const evalPhysicsInternal = (x: number, z: number, elapsedTime: number, feetY = WATER_LEVEL): WavePhysicsSample => {
+    const bath = lastAppliedStyle?.upperBath;
+    const inBath = bath && feetY >= bath.floorY - .05 &&
+      Math.abs(x - bath.x) <= bath.width / 2 && Math.abs(z - bath.z) <= bath.length / 2;
     let wall = 0, depthAtten = 1;
-    if (activeFieldData?.gridRes && activeFieldData.gridRes > 1) {
+    if (inBath) {
+      depthAtten = bathAmpScale;
+    } else if (activeFieldData?.gridRes && activeFieldData.gridRes > 1) {
       const field = activeFieldData;
       const size = activeFieldData.gridRes;
       const u = THREE.MathUtils.clamp((x - field.centerX) / field.sizeX + .5, .002, .998);
@@ -1221,7 +1245,8 @@ export function createDarkWaterSystem(
     slopeZ -= 1.42 * sx * sz * standAmp;
 
     return {
-      height: WATER_LEVEL + h + waveSim.heightAt(x + invX, z + invZ),
+      surfaceY: inBath ? bath.surfaceY : WATER_LEVEL,
+      height: (inBath ? bath.surfaceY : WATER_LEVEL) + h + waveSim.heightAt(x + invX, z + invZ),
       surgeVx: vx,
       surgeVz: vz,
       slopeX,
@@ -1232,11 +1257,19 @@ export function createDarkWaterSystem(
 
   return {
     mesh,
+    bathMesh,
     material,
     contact: history.contact,
 
     applyStyle(style, fieldData, spawnX, spawnZ) {
       lastAppliedStyle = style;
+      const bath = style.upperBath;
+      bathMesh.visible = false;
+      if (bath) {
+        bathMesh.position.set(bath.x, bath.surfaceY, bath.z);
+        bathMesh.scale.set(bath.width + .12, 1, bath.length + .12);
+        bathMesh.updateMatrixWorld();
+      }
       activeFieldData = fieldData;
       stageAgitationLevel = inferAgitationLevel(style);
 
@@ -1292,8 +1325,8 @@ export function createDarkWaterSystem(
       return evalPhysicsInternal(x, z, elapsedTime).height;
     },
 
-    sampleWavePhysics(x, z, elapsedTime) {
-      return evalPhysicsInternal(x, z, elapsedTime);
+    sampleWavePhysics(x, z, elapsedTime, feetY) {
+      return evalPhysicsInternal(x, z, elapsedTime, feetY);
     },
 
     addRipple(x, z, strength = 0.9, radiusMeters = 0.44) {
@@ -1369,6 +1402,7 @@ export function createDarkWaterSystem(
       renderer.xr.enabled = false;
       renderer.shadowMap.autoUpdate = false;
       mesh.visible = false;
+      bathMesh.visible = false;
 
       // Geometrically exact refraction sky-tower culling: when camera is above water, no ray through the
       // Y <= 0.5m water surface can ever intersect geometry situated above max(cameraY, WATER_LEVEL) + 2.5m.
@@ -1436,6 +1470,21 @@ export function createDarkWaterSystem(
         renderer.setRenderTarget(reflectionTarget);
         renderer.clear();
         renderer.render(scene, reflectionCamera);
+        const bath = lastAppliedStyle?.upperBath;
+        if (bath && camera.position.y > bath.surfaceY) {
+          bathProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          bathFrustum.setFromProjectionMatrix(bathProjection);
+          if (bathFrustum.intersectsObject(bathMesh)) {
+            reflectionCamera.position.y = 2 * bath.surfaceY - camera.position.y;
+            reflectionCamera.updateMatrixWorld(true);
+            aboveWaterClipPlane.constant = -bath.surfaceY + .07;
+            renderer.setRenderTarget(bathReflection);
+            renderer.clear();
+            renderer.render(scene, reflectionCamera);
+            bathMaterial.uniforms.uWaveAmp.value = currentWaveAmp * bathAmpScale;
+            bathMesh.visible = true;
+          }
+        }
         history.contact.uWetMirror.value = reflectionTarget.texture;
         history.contact.uWetDetail.value = 1;
       }
@@ -1450,6 +1499,7 @@ export function createDarkWaterSystem(
     resize(newWidth, newHeight) {
       const s = computeTargetSizes(newWidth, newHeight);
       reflectionTarget.setSize(s.reflW, s.reflH);
+      bathReflection.setSize(s.reflW, s.reflH);
       refractionTarget.setSize(s.refrW, s.refrH);
       uniforms.uReflTexelSize.value.set(1 / s.reflW, 1 / s.reflH);
     },
@@ -1460,6 +1510,9 @@ export function createDarkWaterSystem(
       history.dispose();
       geometry.dispose();
       material.dispose();
+      bathMesh.geometry.dispose();
+      bathMaterial.dispose();
+      bathReflection.dispose();
       reflectionTarget.dispose();
       refractionTarget.dispose();
       depthTexture.dispose();

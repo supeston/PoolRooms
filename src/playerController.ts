@@ -90,6 +90,8 @@ export class BodycamPlayerController {
   private deepestEye = 0;
   private wetLensElapsed = 0;
   private wetPeak = 0;
+  private stairBlend = 0;
+  private lastStepAge = Infinity;
   private bobPhase = 0;
   private stepAccum = 0;
   private stepParity = 1;
@@ -232,6 +234,8 @@ export class BodycamPlayerController {
     this.ladderCamPitch = 0;
     for (const spring of Object.values(this.head)) spring.value = spring.velocity = 0;
     this.smoothedYawVel = this.smoothedPitchVel = this.bobPhase = 0;
+    this.stairBlend = 0;
+    this.lastStepAge = Infinity;
     this.ladderCyclePhase = this.ladderStepCount = this.swimPulse = 0;
     this.submergedTime = this.deepestEye = this.wetPeak = this.wetLensElapsed = 0;
     this.grounded = false;
@@ -634,7 +638,7 @@ export class BodycamPlayerController {
     }
   }
 
-  private moveVertical(dy: number): void {
+  private moveVertical(dy: number, followGround = false): void {
     const nextY = this.position.y + dy;
     const minX = this.position.x - PLAYER_RADIUS;
     const maxX = this.position.x + PLAYER_RADIUS;
@@ -644,11 +648,13 @@ export class BodycamPlayerController {
     this.grounded = false;
 
     if (dy <= 0) {
+      // Keep contact on descending steps without treating a ledge as a landing.
+      const floorLimit = followGround ? Math.min(nextY, this.position.y - STEP_HEIGHT) : nextY;
       let bestFloor = -Infinity;
       for (let i = 0; i < this.colliders.length; i++) {
         const b = this.colliders[i];
         if (maxX > b.minX && minX < b.maxX && maxZ > b.minZ && minZ < b.maxZ) {
-          if (b.maxY <= this.position.y + 0.09 && b.maxY >= nextY - 0.001) {
+          if (b.maxY <= this.position.y + 0.09 && b.maxY >= floorLimit - 0.001) {
             if (b.maxY > bestFloor) bestFloor = b.maxY;
           }
         }
@@ -660,7 +666,7 @@ export class BodycamPlayerController {
         const dist = Math.hypot(dx, dz);
         if (dist + PLAYER_RADIUS * 0.85 >= r.rInner && dist - PLAYER_RADIUS * 0.85 <= r.rOuter) {
           if (this.isAngleInRing(Math.atan2(dz, dx), r, PLAYER_RADIUS / Math.max(1.0, dist))) {
-            if (r.maxY <= this.position.y + 0.09 && r.maxY >= nextY - 0.001) {
+            if (r.maxY <= this.position.y + 0.09 && r.maxY >= floorLimit - 0.001) {
               if (r.maxY > bestFloor) bestFloor = r.maxY;
             }
           }
@@ -675,7 +681,7 @@ export class BodycamPlayerController {
           this.head.roll.velocity += this.stepParity * force * (wet ? .035 : .16);
         }
         const correction = bestFloor - this.position.y;
-        if (correction > .005) this.head.stair.value -= correction;
+        if (correction > .005 || (followGround && correction < -.005)) this.head.stair.value -= correction;
         this.position.y = bestFloor;
         this.velocity.y = 0;
         this.grounded = true;
@@ -762,7 +768,7 @@ export class BodycamPlayerController {
   update(
     dt: number,
     elapsedTime: number,
-    sampleWavePhysics: (x: number, z: number, t: number) => WavePhysicsSample,
+    sampleWavePhysics: (x: number, z: number, t: number, feetY: number) => WavePhysicsSample,
     levelBaseLuminance = 0.35
   ): PlayerStateSnapshot {
     const clampedDt = Math.min(dt, 0.05);
@@ -794,7 +800,7 @@ export class BodycamPlayerController {
       }
     }
 
-    const wavePhys = sampleWavePhysics(this.position.x, this.position.z, elapsedTime);
+    const wavePhys = sampleWavePhysics(this.position.x, this.position.z, elapsedTime, this.position.y);
     const localWaterY = wavePhys.height;
     const localCurr = this.getLocalCurrent(this.position.x, this.position.z);
 
@@ -804,6 +810,8 @@ export class BodycamPlayerController {
     const eyeWorldY = this.position.y + EYE_HEIGHT;
     const eyeDepth = localWaterY - eyeWorldY;
     const previousVx = this.velocity.x, previousVz = this.velocity.z;
+    const previousY = this.position.y;
+    const onFoot = this.grounded && !this.activeLadder && !this.mantling;
 
     const nearbyLadder = this.findNearbyLadder();
     this.nearLadder = nearbyLadder !== null;
@@ -999,7 +1007,8 @@ export class BodycamPlayerController {
       const dragFactor = isWading
         ? THREE.MathUtils.lerp(0.89, 0.48, depthNorm * depthNorm * 0.5 + depthNorm * 0.5)
         : 1.0;
-      const baseSpeed = (sprint ? 5.6 : 3.55) * dragFactor;
+      const pace = THREE.MathUtils.lerp(1, sprint ? .59 : .64, this.stairBlend);
+      const baseSpeed = (sprint ? 5.6 : 3.55) * dragFactor * pace;
       const accel = this.grounded
         ? isWading
           ? THREE.MathUtils.lerp(9.2, 4.5, depthNorm)
@@ -1031,12 +1040,25 @@ export class BodycamPlayerController {
       if (!this.mantling) {
         this.velocity.y -= GRAVITY * clampedDt;
         this.moveHorizontal(this.velocity.x * clampedDt, this.velocity.z * clampedDt);
-        this.moveVertical(this.velocity.y * clampedDt);
+        this.moveVertical(this.velocity.y * clampedDt, this.grounded && this.velocity.y <= 0);
       }
     }
 
+    // Hold the shorter stride between risers and ease back to level walking on landings.
+    this.lastStepAge += clampedDt;
+    const step = this.position.y - previousY;
+    const walking = this.motionState === 'dry' || this.motionState === 'wading';
+    if (walking && onFoot && this.grounded && Math.abs(step) > .065 && Math.abs(step) <= STEP_HEIGHT + .001) {
+      this.lastStepAge = 0;
+    }
+    const onStairs = walking && this.grounded && this.lastStepAge < .26;
+    this.stairBlend = THREE.MathUtils.damp(this.stairBlend, onStairs ? 1 : 0, onStairs ? 14 : 6, clampedDt);
+
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     const totalSpeed = this.velocity.length();
+    const strideLength = THREE.MathUtils.lerp(
+      this.motionState === 'wading' ? 1.48 : sprint ? 2.15 : 1.72, sprint ? 1.06 : .86, this.stairBlend
+    );
 
     if (this.motionState === 'swimming' || this.motionState === 'underwater' || this.isUnderwater) {
       this.stepAccum = 0;
@@ -1066,8 +1088,8 @@ export class BodycamPlayerController {
       this.swimStrokeAccum = 0;
       if (this.grounded && horizSpeed > 0.28) {
         this.stepAccum += horizSpeed * clampedDt;
-        if (this.stepAccum >= 1.48) {
-          this.stepAccum = 0;
+        if (this.stepAccum >= strideLength) {
+          this.stepAccum %= strideLength;
           this.stepParity = -this.stepParity;
           this.head.impact.velocity -= .17;
           this.callbacks.onWadeStep?.(horizSpeed, this.waterDepthAtFeet, this.stepParity);
@@ -1082,13 +1104,12 @@ export class BodycamPlayerController {
     } else if (this.motionState === 'dry' && !this.isUnderwater && this.waterDepthAtFeet <= 0.04) {
       this.swimStrokeAccum = 0;
       if (this.grounded && horizSpeed > 0.3) {
-        const strideLen = sprint ? 2.15 : 1.72;
         this.stepAccum += horizSpeed * clampedDt;
-        if (this.stepAccum >= strideLen) {
-          this.stepAccum = 0;
+        if (this.stepAccum >= strideLength) {
+          this.stepAccum %= strideLength;
           this.stepParity = -this.stepParity;
           const isDampTile = this.position.y - localWaterY < 0.85;
-          this.head.impact.velocity -= sprint ? .51 : .32;
+          this.head.impact.velocity -= (sprint ? .42 : .24) * (1 - .55 * this.stairBlend);
           this.head.roll.velocity -= this.stepParity * .042;
           this.callbacks.onFootstep?.(horizSpeed, isDampTile, this.stepParity);
         }
@@ -1105,7 +1126,6 @@ export class BodycamPlayerController {
     const swim = this.motionState === 'swimming' || this.motionState === 'underwater';
     const wade = this.motionState === 'wading';
     const stride = this.grounded && !swim && !this.mantling ? Math.min(1, horizSpeed / (wade ? 2 : 3.35)) : 0;
-    const strideLength = wade ? 1.48 : sprint ? 2.15 : 1.72;
     if (stride > .05) this.bobPhase += Math.PI * horizSpeed * clampedDt / strideLength;
     const phase = this.bobPhase;
     const breath = Math.sin(elapsedTime * 1.29 + Math.sin(elapsedTime * .47) * .32);
@@ -1124,17 +1144,18 @@ export class BodycamPlayerController {
       roll -= stroke * .019;
       tilt += this.swimPulse * .009 - .008 * Math.tanh(this.velocity.y);
     } else {
-      lift += bounce * (wade ? .021 : sprint ? .046 : .03);
-      sway += weight * (wade ? .039 : sprint ? .032 : .024);
-      roll -= weight * (wade ? .011 : .008);
-      tilt -= bounce * .0035;
+      const balance = 1 - .55 * this.stairBlend;
+      lift += bounce * (wade ? .021 : sprint ? .036 : .022) * balance;
+      sway += weight * (wade ? .039 : sprint ? .029 : .021);
+      roll -= weight * (wade ? .011 : .006);
+      tilt -= bounce * .0025 * balance;
     }
     if (swim || wade) {
       const coupling = (swim ? 1 : .32) * Math.exp(-Math.max(0, eyeDepth) * .83)
         * (.28 + wavePhys.agitation * .24);
       const forwardSlope = wavePhys.slopeX * this.forwardVec.x + wavePhys.slopeZ * this.forwardVec.z;
       const sideSlope = wavePhys.slopeX * this.rightVec.x + wavePhys.slopeZ * this.rightVec.z;
-      lift += coupling * .094 * Math.tanh((localWaterY - WATER_LEVEL) * 3.5);
+      lift += coupling * .094 * Math.tanh((localWaterY - (wavePhys.surfaceY ?? WATER_LEVEL)) * 3.5);
       tilt += coupling * .031 * Math.tanh(forwardSlope * 4);
       roll += coupling * .038 * Math.tanh(sideSlope * 4);
     }
@@ -1153,7 +1174,7 @@ export class BodycamPlayerController {
     const response = swim ? 9 : wade ? 14 : 24;
     const bobX = head.sway.advance(sway, response, clampedDt);
     const bobY = head.lift.advance(lift, response, clampedDt)
-      + head.stair.advance(0, 22, clampedDt)
+      + head.stair.advance(0, swim ? 22 : 14, clampedDt)
       + head.impact.advance(0, swim || wade ? 13 : 18, clampedDt);
     const pitch = head.pitch.advance(tilt, swim ? 12 : 22, clampedDt);
     const bank = head.roll.advance(THREE.MathUtils.clamp(roll, -.05, .05), response, clampedDt);
@@ -1165,7 +1186,7 @@ export class BodycamPlayerController {
     this.camera.rotation.set(this.pitch + pitch, this.yaw, bank, 'YXZ');
 
     const lens = this.camera.position;
-    const lensDepth = sampleWavePhysics(lens.x, lens.z, elapsedTime).height - lens.y;
+    const lensDepth = sampleWavePhysics(lens.x, lens.z, elapsedTime, this.position.y).height - lens.y;
     const wasUnderwater = this.isUnderwater;
     this.isUnderwater = lensDepth > (wasUnderwater ? -.022 : .028);
     if (swim) this.motionState = this.isUnderwater ? 'underwater' : 'swimming';

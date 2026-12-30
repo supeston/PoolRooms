@@ -94,6 +94,7 @@ export interface LevelFieldData {
 export type WaterAgitationLevel = 0 | 1 | 2 | 3;
 
 export interface WaterVisualStyle {
+  upperBath?: { x: number; z: number; width: number; length: number; surfaceY: number; floorY: number };
   agitationLevel?: WaterAgitationLevel;
   absorption: [number, number, number];
   deepColor: [number, number, number];

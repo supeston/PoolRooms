@@ -197,27 +197,32 @@ export async function buildStage10MonolithicChasm(
   const gorgeUpperStories = 1000; // 45 + 1,000 = 1,045 identical 3.6m stories rising to 3,764.0m!
   const gorgeSkyTopY = gorgeDetailTopY + gorgeUpperStories * gorgeStepY; // 3,764.0m
 
-  const rotZ = -56.0;
-  const chasmR = 76.0;
-  const promInR = 64.0;
-  const shelfInR = 52.0;
+  const chasmR = 152;
+  const rotZ = 8 - chasmR;
+  const promInR = chasmR - 13;
+  const shelfInR = promInR - 9;
+  const chasmCount = 192;
+  const chasmDeltaAng = 2 * Math.PI / chasmCount;
+  const south = chasmCount / 4;
+  const breachHalfExact = 4.5 * chasmDeltaAng;
+  const entry = { angle: Math.PI / 2, halfArc: breachHalfExact, minY: abyssY, maxY: chasmDetailTopY };
+  const portal = { angle: -Math.PI / 2, halfArc: 2.5 * chasmDeltaAng, minY: highRingY - 0.2, maxY: highRingY + 18 };
+  const vaultStartZ = rotZ - chasmR;
+  const vaultEndZ = vaultStartZ - 34;
+  const bounds = { centerX: 0, centerZ: (vaultEndZ + 90) / 2, sizeX: 2 * chasmR + 16, sizeZ: 106 - vaultEndZ };
 
-  // Pitch-black abyssal seabed beneath the entire 196m × 268m chasm
-  b.addBlock(-98.0, 98.0, abyssY - 2.0, abyssY, -172.0, 96.0, materials.accentTile, { climbable: false });
+  b.addBlock(-160, 160, abyssY - 2, abyssY, vaultEndZ - 8, 98, materials.accentTile, { climbable: false });
 
-  // --- SECTION 1: THE INFINITE TOWERING CURVED PERFORATED ENTRY GORGE (Photo 10 Megalophobia, ZERO STATUES!) ---
   const gorgeWallR = 54.0;
   const gorgeCenterZ = 56.0;
   const gorgeOffsetX = 63.0; // Leaves an awe-inspiring 18m-wide curving vertical chasm slot straight ahead!
 
-  // Spawn causeway spine running down the bottom of the curving gorge (Z = +86 -> +8, Y = 0.72m)
-  b.addBlock(-5.5, 5.5, abyssY, deckY, 72.0, 86.0, materials.whiteTile, { climbable: true });
-  b.addBlock(-3.2, 3.2, abyssY, deckY, rotZ + promInR - 1.0, 72.0, materials.whiteTile, { climbable: true });
-  // CLOSED HORIZONTALLY: Full-width airtight South Gorge bulkhead spanning X = -22..+22 (seals both ±18m curve edges behind spawn!)
-  b.addBlock(-22.0, 22.0, abyssY, gorgeDetailTopY, 86.0, 89.2, materials.whiteTile, { climbable: false });
-  // Seamless vertical junction buttresses sealing the Gorge-to-Rotunda breach seam at Z = +14..+26!
-  b.addBlock(-28.0, -21.0, abyssY, gorgeDetailTopY, 13.5, 25.5, materials.whiteTile, { climbable: false });
-  b.addBlock(21.0, 28.0, abyssY, gorgeDetailTopY, 13.5, 25.5, materials.whiteTile, { climbable: false });
+  b.addBlock(-5.5, 5.5, abyssY, deckY, 72, 86);
+  b.addBlock(-3.2, 3.2, abyssY, deckY, rotZ + chasmR - 0.1, 72);
+  b.addBlock(-22, 22, abyssY, gorgeDetailTopY, 86, 89.2, materials.whiteTile, { climbable: false });
+  for (const x of [-28.5, 28.5]) {
+    b.addBlock(x - 7.5, x + 7.5, abyssY, gorgeDetailTopY, 5, 26, materials.whiteTile, { climbable: false });
+  }
 
   b.addChromePoolLadder({ x: -3.2, z: 54.0, normalX: -1, normalZ: 0, minY: -6.0, maxY: deckY, topExitOffset: 0.9, deckReturn: true, style: 'chrome' });
   b.addChromePoolLadder({ x: 3.2, z: 54.0, normalX: 1, normalZ: 0, minY: -6.0, maxY: deckY, topExitOffset: 0.9, deckReturn: true, style: 'chrome' });
@@ -260,11 +265,9 @@ export async function buildStage10MonolithicChasm(
     endAngle: Math.PI * 1.42
   });
 
-  // --- SECTION 2: 152M COLOSSAL PERFORATED CHASM ROTUNDA (1,000 IDENTICAL 3.8M STORIES RISING TO 3,804M!) ---
-  onProgress?.(0.22, 'CARVING 152M × 3,804M IDENTICAL 1,000-STORY PERFORATED CHASM...');
+  onProgress?.(0.22, 'CARVING THE 304M ROTUNDA...');
   await yieldBuildFrame();
 
-  // Solid lower curved base band (-34m..+3.8m) with South Entry Gorge Breach!
   b.addHollowCylinderShell({
     cx: 0,
     cz: rotZ,
@@ -272,9 +275,9 @@ export async function buildStage10MonolithicChasm(
     thickness: 3.2,
     minY: abyssY,
     maxY: 3.8,
-    segments: 96,
+    segments: chasmCount,
     mat: materials.whiteTile,
-    openings: [{ angle: Math.PI * 0.5, halfArc: 0.29, minY: -18.0, maxY: 3.8 }],
+    openings: [entry],
     collide: true,
     castShadow: false
   });
@@ -288,14 +291,10 @@ export async function buildStage10MonolithicChasm(
     maxY: chasmDetailTopY + 2.0,
     inverted: true,
     thickness: 3.2,
-    openings: [
-      { angle: Math.PI * 0.5, halfArc: 0.29, minY: 3.8, maxY: chasmDetailTopY },
-      { angle: -Math.PI * 0.5, halfArc: 0.15, minY: highRingY - 0.2, maxY: highRingY + 18.0 }
-    ]
+    openings: [entry, portal]
   });
 
   // Lower 42 detailed stories (Y = 3.8m .. 163.4m): full 3D recessed window modules with scattered pinpoint lights!
-  const chasmCount = 96;
   const chasmWinW = 1.45;
   const chasmWinH = 1.85;
   const chasmRecessD = 2.5;
@@ -312,10 +311,7 @@ export async function buildStage10MonolithicChasm(
     winH: chasmWinH,
     recessDepth: chasmRecessD,
     mat: materials.whiteTile,
-    excludeAngles: [
-      { angle: Math.PI * 0.5, halfArc: 0.29, minY: 3.8, maxY: chasmDetailTopY },
-      { angle: -Math.PI * 0.5, halfArc: 0.15, minY: highRingY - 0.2, maxY: highRingY + 18.0 }
-    ],
+    excludeAngles: [entry, portal],
     pinpointLightEveryN: 29,
     pinpointColor: 0xeaf4fa
   });
@@ -327,16 +323,12 @@ export async function buildStage10MonolithicChasm(
   const dummy = new THREE.Object3D();
   const chasmUpperH = chasmSkyTopY - chasmDetailTopY;
   const chasmUpperMidY = chasmDetailTopY + chasmUpperH * 0.5;
-  const chasmDeltaAng = (Math.PI * 2) / chasmCount;
-  // Exact angular edges of the South Gorge breach in lower 96-column grid: modules 20..28 skipped -> edges at 19.5 and 28.5!
-  const chasmArcStart = 28.5 * chasmDeltaAng;
-  const chasmArcEnd = (96 + 19.5) * chasmDeltaAng;
-  const chasmBandH = chasmStepY - chasmWinH; // 1.95m (EXACT match to lower horizontal spandrel!)
-  const chasmChordW = 2.0 * chasmR * Math.sin(Math.PI / chasmCount); // 4.972m
-  const chasmPierW = chasmChordW - chasmWinW + 0.08; // 3.60m (EXACT match to lower white piers between 1.45m windows!)
+  const chasmArcStart = entry.angle + breachHalfExact;
+  const chasmArcEnd = entry.angle + Math.PI * 2 - breachHalfExact;
+  const chasmBandH = chasmStepY - chasmWinH;
+  const chasmChordW = 2 * chasmR * Math.sin(Math.PI / chasmCount);
+  const chasmPierW = chasmChordW - chasmWinW + 0.08;
 
-  // 1) Pitch-dark recessed backing cylinder at r = chasmR + chasmRecessD (matches lower backAo = 0.0 identically!)
-  const breachHalfExact = 4.5 * chasmDeltaAng;
   const chasmBackGeo = createVertexColoredGeo(
     new THREE.CylinderGeometry(chasmR + chasmRecessD, chasmR + chasmRecessD, chasmUpperH, 64, 1, true, breachHalfExact, Math.PI * 2 - breachHalfExact * 2),
     0.0,
@@ -357,7 +349,7 @@ export async function buildStage10MonolithicChasm(
     recessDepth: chasmRecessD,
     startAngle: chasmArcStart,
     endAngle: chasmArcEnd,
-    segments: 87,
+    segments: chasmCount - 9,
     facingInward: true,
     includeBottomSoffit: false
   });
@@ -374,7 +366,7 @@ export async function buildStage10MonolithicChasm(
     recessDepth: chasmRecessD,
     startAngle: chasmArcStart,
     endAngle: chasmArcEnd,
-    segments: 87,
+    segments: chasmCount - 9,
     facingInward: true,
     includeBottomSoffit: true
   });
@@ -392,13 +384,11 @@ export async function buildStage10MonolithicChasm(
   chasmRingsInst.frustumCulled = false;
   b.group.add(chasmRingsInst);
 
-  // 4) EXACT 96-COLUMN VERTICAL WHITE PIERS (3.60m wide, 2.5m recessed window cheeks, aligned 100% with lower piers at (i + 0.5)*2π/96!)
   const chasmPierGeo = createExactPierBoxGeo(chasmPierW, chasmUpperH, chasmRecessD);
   b.disposables.push(chasmPierGeo);
   const chasmPierMats: THREE.Matrix4[] = [];
-  // Half-piers at the exact breach borders (19.5 and 28.5) + full piers at every (i + 0.5) outside [19.5..28.5]
   for (let i = 0; i < chasmCount; i++) {
-    if (i >= 19 && i <= 28) continue; // modules 20..28 are open South breach; 19.5 & 28.5 handled by half-piers below
+    if (Math.abs(i + .5 - south) <= 4.5) continue;
     const ang = (i + 0.5) * chasmDeltaAng;
     const pr = chasmR + 0.008; // 8mm behind spandrel inner face -> zero z-fighting & invisible up close!
     dummy.position.set(Math.cos(ang) * pr, chasmUpperMidY, rotZ + Math.sin(ang) * pr);
@@ -413,10 +403,9 @@ export async function buildStage10MonolithicChasm(
   chasmPiersInst.frustumCulled = false;
   b.group.add(chasmPiersInst);
 
-  // Breach border half-piers at exact edges of modules 19 and 29 so the South breach rim is flush from bottom to top!
   const chasmHalfPierGeo = createExactPierBoxGeo(chasmPierW * 0.5, chasmUpperH, chasmRecessD);
   b.disposables.push(chasmHalfPierGeo);
-  for (const edgeAng of [19.25 * chasmDeltaAng, 28.75 * chasmDeltaAng]) {
+  for (const edgeAng of [chasmArcEnd - chasmDeltaAng / 4, chasmArcStart + chasmDeltaAng / 4]) {
     const pr = chasmR + 0.008;
     const m = new THREE.Mesh(chasmHalfPierGeo, materials.whiteTile);
     m.position.set(Math.cos(edgeAng) * pr, chasmUpperMidY, rotZ + Math.sin(edgeAng) * pr);
@@ -425,7 +414,7 @@ export async function buildStage10MonolithicChasm(
     b.group.add(m);
   }
 
-  // 5) Scattered distant lit corridor window pinpoints matching exact 96×1,000 window centers & lower pinpoint size (0.80m × 0.78m)!
+  // 5) Scattered distant lit corridor window pinpoints matching exact 192×1,000 window centers & lower pinpoint size (0.80m × 0.78m)!
   const winGlowGeo = new THREE.PlaneGeometry(chasmWinW * 0.55, chasmWinH * 0.42);
   const winGlowMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(1.9, 2.05, 2.18),
@@ -436,7 +425,7 @@ export async function buildStage10MonolithicChasm(
   for (let r = 0; r < Math.min(chasmUpperStories, 760); r++) {
     const wy = chasmDetailTopY + (r + 0.5) * chasmStepY;
     for (let i = 0; i < chasmCount; i++) {
-      if (i >= 20 && i <= 28) continue;
+      if (Math.abs(i - south) <= 4) continue;
       if ((i + (r + 42) * 5) % 29 !== 0) continue;
       const ang = i * chasmDeltaAng;
       const wr = chasmR + chasmRecessD * 0.65;
@@ -560,101 +549,133 @@ export async function buildStage10MonolithicChasm(
 
   // Upper South Gorge seal wall & Gorge-Rotunda buttresses rising identically to 3,764m
   const southSealGeo = createVertexColoredGeo(new THREE.BoxGeometry(44.0, gorgeUpperH, 3.2), 0.94, 0.96);
-  const buttressUpperGeo = createVertexColoredGeo(new THREE.BoxGeometry(7.0, gorgeUpperH, 12.0), 0.94, 0.96);
+  const buttressUpperGeo = createVertexColoredGeo(new THREE.BoxGeometry(15, gorgeUpperH, 21), 0.94, 0.96);
   b.disposables.push(southSealGeo, buttressUpperGeo);
   const southSealMesh = new THREE.Mesh(southSealGeo, materials.whiteTile);
   southSealMesh.position.set(0, gorgeUpperMidY, 87.6);
   southSealMesh.frustumCulled = false;
   b.group.add(southSealMesh);
-  for (const bx of [-24.5, 24.5]) {
+  for (const bx of [-28.5, 28.5]) {
     const bm = new THREE.Mesh(buttressUpperGeo, materials.whiteTile);
-    bm.position.set(bx, gorgeUpperMidY, 19.5);
+    bm.position.set(bx, gorgeUpperMidY, 15.5);
     bm.frustumCulled = false;
     b.group.add(bm);
   }
 
-  // --- PERIMETER RINGS WITH NATIVE EXACT SMOOTH CIRCULAR COLLISION (ZERO SQUARE CORNERS!) ---
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: shelfInR,
-    rOuter: promInR + 0.3,
-    minY: abyssY,
-    maxY: -0.34,
-    segments: 80,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: promInR,
-    rOuter: chasmR + 0.2,
-    minY: abyssY,
-    maxY: deckY,
-    segments: 84,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: true
-  });
-
-  // Chrome U-ladders dropping off the bright turquoise rim into the -34m pitch-black chasm sea
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
+  const ring = (rInner: number, rOuter: number, minY: number, maxY: number,
+    startAngle = 0, endAngle = Math.PI * 2) => {
+    b.addCircularWalkwayRing({
+      cx: 0, cz: rotZ, rInner, rOuter, minY, maxY, startAngle, endAngle,
+      segments: Math.max(2, Math.ceil((endAngle - startAngle) * rOuter / 3)),
+      useExactRing: true, blocksWater: minY < 0 && maxY > 0
+    });
+  };
+  ring(shelfInR, promInR + .2, abyssY, -.36);
+  ring(promInR, chasmR + .15, abyssY, deckY);
+  // Continuous submerged ledges let swimmers walk back onto the promenade anywhere.
+  for (let i = 1; i < 6; i++) {
+    ring(promInR - (6 - i) * .42, promInR - (5 - i) * .42, -.38, -.36 + i * .18);
+  }
+  for (let i = 0; i < 16; i++) {
+    if (i === 4) continue;
+    const a = i * Math.PI / 8;
+    const x = Math.cos(a), z = Math.sin(a);
     b.addChromePoolLadder({
-      x: Math.cos(a) * shelfInR,
-      z: rotZ + Math.sin(a) * shelfInR,
-      normalX: -Math.cos(a),
-      normalZ: -Math.sin(a),
-      minY: -7.5,
-      maxY: -0.34,
-      topExitX: Math.cos(a) * (shelfInR + 1.3),
-      topExitZ: rotZ + Math.sin(a) * (shelfInR + 1.3),
-      deckReturn: true,
-      style: 'chrome'
+      x: x * shelfInR, z: rotZ + z * shelfInR, normalX: -x, normalZ: -z,
+      minY: -2.4, maxY: -.36, topExitOffset: 1
     });
   }
 
-  // --- SECTION 3: THE GRAND STEPPED WATER-MONOLITH (196M PURE GEOMETRIC CENTERPIECE — NO STATUE!) ---
-  onProgress?.(0.50, 'ERECTING 196M GRAND STEPPED WATER-MONOLITH CORE...');
+  onProgress?.(0.50, 'FILLING THE SUNKEN BATHS...');
   await yieldBuildFrame();
 
-  const monoHalf = 19.0;
-  // Approach Bridge linking South Gorge Causeway straight across the abyss onto the Monolith Base Plinth!
-  b.addBlock(-3.6, 3.6, -0.5, deckY, rotZ + monoHalf - 1.0, rotZ + promInR + 1.0, materials.whiteTile, {
-    climbable: true,
-    blocksWater: false
-  });
-  b.addPerforatedDeckGrid({
-    minX: -monoHalf,
-    maxX: monoHalf,
-    minZ: rotZ - monoHalf,
-    maxZ: rotZ + monoHalf,
-    deckMinY: -0.6,
-    deckMaxY: deckY,
-    cutouts: [{ minX: -12.5, maxX: 12.5, minZ: rotZ - 12.5, maxZ: rotZ + 12.5 }],
-    mat: materials.whiteTile,
-    copingHeight: 0.14,
-    copingWidth: 0.42,
-    blocksWater: true
-  });
-  // Luminous shallow turquoise inner sanctum pool inside the base of the Monolith (Y = -0.38m)
-  b.addBlock(-12.5, 12.5, abyssY, -0.38, rotZ - 12.5, rotZ + 12.5, materials.whiteTile, { climbable: true });
-  b.addSubmergedPoolDrain(0, -0.38, rotZ, 3.2);
-  b.addStaircase({
-    axis: '-Z',
-    startPos: rotZ + 12.5,
-    endPos: rotZ + 9.0,
-    crossMin: -4.2,
-    crossMax: 4.2,
-    startY: deckY,
-    endY: -0.38,
-    baseY: -0.6,
-    steps: 4
-  });
+  const monoHalf = 19;
+  b.addBlock(-3.2, 3.2, -.54, deckY, rotZ + monoHalf, rotZ + promInR + .1);
+  for (const distance of [45, 92]) {
+    const z = rotZ + distance;
+    for (const side of [-1, 1]) {
+      const x = side * 5.6;
+      b.addBlock(x - 2.4, x + 2.4, -.54, deckY, z - 4, z + 4);
+      b.addChromePoolLadder({ x: side * 8, z, normalX: side, normalZ: 0, minY: -2.2, maxY: deckY });
+      b.addCylinderColumn(x, z, 1.15, abyssY, -.54, materials.whiteTile);
+    }
+  }
+
+  const pipeGeo = new THREE.CylinderGeometry(.027, .027, 1, 8, 1, true);
+  const up = new THREE.Vector3(0, 1, 0);
+  b.disposables.push(pipeGeo);
+  function rail(a: THREE.Vector3, end: THREE.Vector3) {
+    const pipe = new THREE.Mesh(pipeGeo, materials.chromeMetal);
+    pipe.position.lerpVectors(a, end, .5);
+    pipe.scale.y = a.distanceTo(end);
+    pipe.quaternion.setFromUnitVectors(up, end.clone().sub(a).normalize());
+    b.group.add(pipe);
+  }
+
+  const upperBath = { x: 0, z: rotZ, width: 10, length: 14, surfaceY: highRingY - .18, floorY: highRingY - 1.02 };
+  function bath(halfX: number, halfZ: number, deck: number, floor: number, steps: number) {
+    const base = floor - .65;
+    const cutouts = [{ minX: -halfX, maxX: halfX, minZ: rotZ - halfZ, maxZ: rotZ + halfZ }];
+    if (deck === highRingY) {
+      for (const x of [-6.5, 6.5]) {
+        cutouts.push({ minX: x - .9, maxX: x + .9, minZ: rotZ - 11, maxZ: rotZ - 9 });
+        for (const side of [-1, 1]) {
+          b.addChromeHandrail({ axis: 'Z', crossPos: x + side * .96, startAlong: rotZ - 11,
+            endAlong: rotZ - 8.94, deckY: deck, collide: true });
+        }
+        b.addChromeHandrail({ axis: 'X', crossPos: rotZ - 8.94, startAlong: x - .96, endAlong: x + .96,
+          deckY: deck, collide: true });
+      }
+    }
+    b.addPerforatedDeckGrid({
+      minX: -monoHalf, maxX: monoHalf, minZ: rotZ - monoHalf, maxZ: rotZ + monoHalf,
+      deckMinY: base, deckMaxY: deck, copingHeight: 0,
+      cutouts
+    });
+    const lining = deck === highRingY ? .08 : 0;
+    b.addBlock(-halfX, halfX, base, floor - lining, rotZ - halfZ, rotZ + halfZ);
+    if (lining) b.addBlock(-halfX, halfX, floor - lining, floor, rotZ - halfZ, rotZ + halfZ, materials.accentTile);
+    const run = .4 * (steps - 1);
+    const rise = (deck - floor) / steps;
+    for (const side of [-1, 1]) {
+      const z = rotZ + side * halfZ;
+      b.addStaircase({
+        axis: side > 0 ? '-Z' : '+Z', startPos: z, endPos: z - side * run,
+        crossMin: -halfX, crossMax: halfX, startY: deck, endY: floor + rise, baseY: base, steps: steps - 1
+      });
+      const trim = { collide: false, castShadow: false };
+      const drainZ = z + side * .37;
+      b.addBlock(-halfX - .45, halfX + .45, deck, deck + .012, drainZ - .085, drainZ + .085,
+        materials.stainlessGrate, trim);
+      const drainX = side * (halfX + .37);
+      b.addBlock(drainX - .085, drainX + .085, deck, deck + .012, rotZ - halfZ - .28, rotZ + halfZ + .28,
+        materials.stainlessGrate, trim);
+      for (const hx of [-halfX + 1, halfX - 1]) {
+        const start = new THREE.Vector3(hx, deck, z + side * .6);
+        const lip = new THREE.Vector3(hx, deck + .94, z);
+        const foot = new THREE.Vector3(hx, floor + .94, z - side * run);
+        rail(start, new THREE.Vector3(hx, lip.y, start.z));
+        rail(new THREE.Vector3(hx, lip.y, start.z), lip);
+        rail(lip, foot);
+        rail(foot, new THREE.Vector3(hx, floor, foot.z));
+      }
+      b.addSubmergedPoolDrain(0, floor, z - side * (run + 1), .55);
+      const x = side * halfX;
+      b.addRecessedUnderwaterLamp({
+        x, z: rotZ, y: floor + .32, normalX: -side, normalZ: 0, intensity: 4, distance: 9, withBeam: false
+      });
+      const inset = x - side * .55;
+      b.addBlock(inset - .1, inset + .1, floor, floor + .008, rotZ - halfZ + run, rotZ + halfZ - run,
+        materials.cobaltMosaicTile, trim);
+    }
+  }
+  bath(10, 12, deckY, -.54, 7);
+  bath(upperBath.width / 2, upperBath.length / 2, highRingY, upperBath.floorY, 6);
+  for (const side of [-1, 1]) {
+    b.addChromePoolLadder({ x: side * 10, z: rotZ + 4, normalX: -side, normalZ: 0, minY: -.5, maxY: deckY });
+    b.addChromePoolLadder({ x: side * 5, z: rotZ + 2, normalX: -side, normalZ: 0, minY: upperBath.floorY, maxY: highRingY });
+    b.addChromePoolLadder({ x: side * monoHalf, z: rotZ, normalX: side, normalZ: 0, minY: -2.3, maxY: deckY });
+  }
 
   // Four monumental stepped corner pylons soaring 196m high (4 setbacks — pure monumental geometry, ZERO statues!)
   for (const [sx, sz] of [
@@ -673,49 +694,26 @@ export async function buildStage10MonolithicChasm(
     b.addBlock(sx < 0 ? -11.4 : 7.8, sx < 0 ? -7.8 : 11.4, 132.0, 196.0, rotZ + (sz < 0 ? -11.4 : 7.8), rotZ + (sz < 0 ? -7.8 : 11.4), materials.whiteTile, { climbable: false, blocksWater: false, collide: false });
   }
 
-  // Four colossal arched water-gates spanning between the Monolith corner pylons (Y = 0..36m)
-  for (const zGate of [rotZ + 14.8, rotZ - 14.8]) {
-    b.addSmoothArchedWall({
-      orientation: 'Z',
-      planeMin: zGate - 2.0,
-      planeMax: zGate + 2.0,
-      spanMin: -12.0,
-      spanMax: 12.0,
-      openCenter: 0,
-      openWidth: 16.0,
-      floorY: -1.0,
-      springY: 16.5,
-      topY: 36.0,
-      collide: false
-    });
-  }
-  for (const xGate of [-14.8, 14.8]) {
-    b.addSmoothArchedWall({
-      orientation: 'X',
-      planeMin: xGate - 2.0,
-      planeMax: xGate + 2.0,
-      spanMin: rotZ - 12.0,
-      spanMax: rotZ + 12.0,
-      openCenter: rotZ,
-      openWidth: 16.0,
-      floorY: -1.0,
-      springY: 16.5,
-      topY: 36.0,
-      collide: false
-    });
+  for (const side of [-1, 1]) {
+    const offset = side * 15;
+    for (const orientation of ['X', 'Z'] as const) {
+      const plane = offset + (orientation === 'Z' ? rotZ : 0);
+      const center = orientation === 'X' ? rotZ : 0;
+      b.addSmoothArchedWall({
+        orientation, planeMin: plane - 2, planeMax: plane + 2,
+        spanMin: center - 11, spanMax: center + 11, openCenter: center, openWidth: 16,
+        floorY: deckY, springY: 19, topY: upperBath.floorY - .65
+      });
+    }
+    // Spillways at the sides leave the centre of each bridge clear.
+    for (const dz of [-6, 6]) {
+      b.addBlock(Math.min(side * 17, side * 19.4), Math.max(side * 17, side * 19.4),
+        31.8, 32.9, rotZ + dz - 1.2, rotZ + dz + 1.2);
+      b.addWaterCascadeSheet({ x: side * 19.36, z: rotZ + dz, width: 2, topY: 32.6,
+        bottomY: -.3, rotY: side * Math.PI / 2 });
+    }
   }
 
-  // Existing waterfall cascade curtains (shader upgrade flagged for dedicated 3D volumetric waterfall pass!)
-  b.addWaterCascadeSheet({ x: 0, z: rotZ + 18.8, width: 9.0, topY: 34.0, bottomY: 0.0, rotY: 0 });
-  b.addWaterCascadeSheet({ x: 0, z: rotZ - 18.8, width: 9.0, topY: 34.0, bottomY: 0.0, rotY: Math.PI });
-  b.addWaterCascadeSheet({ x: -18.8, z: rotZ, width: 9.0, topY: 34.0, bottomY: 0.0, rotY: -Math.PI * 0.5 });
-  b.addWaterCascadeSheet({ x: 18.8, z: rotZ, width: 9.0, topY: 34.0, bottomY: 0.0, rotY: Math.PI * 0.5 });
-
-  // Inner Elevated Crown Sanctuary Deck suspended inside the hollow heart of the Monolith at Y = 34.5m!
-  b.addBlock(-13.5, 13.5, highRingY - 1.1, highRingY, rotZ - 13.5, rotZ + 13.5, materials.whiteTile, {
-    climbable: true,
-    blocksWater: false
-  });
   b.addPerforatedDeckGrid({
     minX: -14.5,
     maxX: 14.5,
@@ -728,228 +726,140 @@ export async function buildStage10MonolithicChasm(
     copingHeight: 0,
     blocksWater: false
   });
-  b.addChromeHandrail({ axis: 'X', crossPos: rotZ - 8.35, startAlong: -8.5, endAlong: 8.5, deckY: midRingY, collide: true });
-  b.addChromeHandrail({ axis: 'X', crossPos: rotZ + 8.35, startAlong: -8.5, endAlong: 8.5, deckY: midRingY, collide: true });
+  b.addChromeHandrail({ axis: 'X', crossPos: rotZ - 8.65, startAlong: -8.5, endAlong: 8.5, deckY: midRingY, collide: true });
+  b.addChromeHandrail({ axis: 'X', crossPos: rotZ + 8.65, startAlong: -8.5, endAlong: 8.5, deckY: midRingY, collide: true });
 
-  // --- SECTION 4: CURVED CLIFF ASCENT GALLERIES (EXACT RING COLLIDERS!) & CHASM SKY-BRIDGES ---
-  onProgress?.(0.64, 'SPANNING CURVED CLIFF GALLERIES & 34.5M CHASM SKY-BRIDGES...');
+  onProgress?.(0.64, 'LINKING THE GALLERIES AND ROOFTOP BATH...');
   await yieldBuildFrame();
 
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 67.0,
-    rOuter: chasmR + 0.2,
-    minY: midRingY - 1.0,
-    maxY: midRingY,
-    startAngle: -Math.PI * 1.38,
-    endAngle: Math.PI * 0.38,
-    segments: 76,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 68.0,
-    rOuter: chasmR + 0.2,
-    minY: highRingY - 1.0,
-    maxY: highRingY,
-    startAngle: -Math.PI * 1.35,
-    endAngle: Math.PI * 0.35,
-    segments: 72,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  // East Ascent 1 (0.72 -> 17.5): 0.38π -> 0.08π
-  b.addPrecisionSpiralStaircase({
-    cx: 0,
-    cz: rotZ,
-    coreRadius: 61.2,
-    outerRadius: 68.2,
-    startAngle: Math.PI * 0.38,
-    totalAngle: -Math.PI * 0.30,
-    startY: deckY,
-    endY: midRingY,
-    steps: 64,
-    mat: materials.whiteTile
-  });
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 61.2,
-    rOuter: 69.0,
-    minY: midRingY - 1.0,
-    maxY: midRingY,
-    startAngle: Math.PI * 0.02,
-    endAngle: Math.PI * 0.08,
-    segments: 10,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  // West Ascent 1 (0.72 -> 17.5): 0.62π -> 0.92π
-  b.addPrecisionSpiralStaircase({
-    cx: 0,
-    cz: rotZ,
-    coreRadius: 61.2,
-    outerRadius: 68.2,
-    startAngle: Math.PI * 0.62,
-    totalAngle: Math.PI * 0.30,
-    startY: deckY,
-    endY: midRingY,
-    steps: 64,
-    mat: materials.whiteTile
-  });
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 61.2,
-    rOuter: 69.0,
-    minY: midRingY - 1.0,
-    maxY: midRingY,
-    startAngle: Math.PI * 0.92,
-    endAngle: Math.PI * 0.98,
-    segments: 10,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  // Matching Mid-Ring departure aprons right at the foot of East & West Ascent 2 (100% gap-free entry across full 7m stair width!)
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 62.2,
-    rOuter: 69.0,
-    minY: midRingY - 1.0,
-    maxY: midRingY,
-    startAngle: -Math.PI * 0.08,
-    endAngle: -Math.PI * 0.02,
-    segments: 10,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 62.2,
-    rOuter: 69.0,
-    minY: midRingY - 1.0,
-    maxY: midRingY,
-    startAngle: Math.PI * 1.02,
-    endAngle: Math.PI * 1.08,
-    segments: 10,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  // East Ascent 2 (Mid Ring 17.5 -> High Ring 34.5): -0.08π -> -0.44π
-  b.addPrecisionSpiralStaircase({
-    cx: 0,
-    cz: rotZ,
-    coreRadius: 62.2,
-    outerRadius: 69.2,
-    startAngle: -Math.PI * 0.08,
-    totalAngle: -Math.PI * 0.36,
-    startY: midRingY,
-    endY: highRingY,
-    steps: 64,
-    solidBottomSteps: 0,
-    mat: materials.whiteTile
-  });
-  b.addCircularWalkwayRing({
-    cx: 0,
-    cz: rotZ,
-    rInner: 62.2,
-    rOuter: 69.8,
-    minY: highRingY - 1.0,
-    maxY: highRingY,
-    startAngle: -Math.PI * 0.56,
-    endAngle: -Math.PI * 0.44,
-    segments: 12,
-    mat: materials.whiteTile,
-    collide: true,
-    useExactRing: true,
-    blocksWater: false
-  });
-
-  // West Ascent 2 (Mid Ring 17.5 -> High Ring 34.5): 1.08π -> 1.44π
-  b.addPrecisionSpiralStaircase({
-    cx: 0,
-    cz: rotZ,
-    coreRadius: 62.2,
-    outerRadius: 69.2,
-    startAngle: Math.PI * 1.08,
-    totalAngle: Math.PI * 0.36,
-    startY: midRingY,
-    endY: highRingY,
-    steps: 64,
-    solidBottomSteps: 0,
-    mat: materials.whiteTile
-  });
-
-  // Express weathered-steel vertical cliff ladders placed 100% CLEAR of every curved staircase & bridge!
-  // Lower pair (deckY..midRingY) sits on North half (-0.47π & -0.53π) where ZERO stairs exist;
-  // Upper pair (midRingY..highRingY) sits on South half (+0.22π & +0.78π) where Ascent 1 already ended below midRingY!
-  for (const [ang, minY, maxY, pilR, exitR] of [
-    [-0.47 * Math.PI, deckY, midRingY, 66.2, 71.0],
-    [-0.53 * Math.PI, deckY, midRingY, 66.2, 71.0],
-    [0.22 * Math.PI, midRingY, highRingY, 67.2, 71.4],
-    [0.78 * Math.PI, midRingY, highRingY, 67.2, 71.4]
-  ] as const) {
-    b.addCylinderColumn(Math.cos(ang) * pilR, rotZ + Math.sin(ang) * pilR, 0.7, minY - 0.6, maxY, materials.whiteTile, true, true, false, 18);
-    b.addChromePoolLadder({
-      x: Math.cos(ang) * (pilR - 0.68),
-      z: rotZ + Math.sin(ang) * (pilR - 0.68),
-      normalX: -Math.cos(ang),
-      normalZ: -Math.sin(ang),
-      minY,
-      maxY,
-      topExitX: Math.cos(ang) * exitR,
-      topExitZ: rotZ + Math.sin(ang) * exitR,
-      deckReturn: true,
-      style: 'steel'
-    });
+  const galleryR = chasmR - 7;
+  const stairR = galleryR - 2.5;
+  const angleAt = (side: number, distance: number) => Math.PI / 2 - side * distance / stairR;
+  function guard(radius: number, from: number, to: number, bottom: number, top: number) {
+    const point = (a: number, y: number) => new THREE.Vector3(radius * Math.cos(a), y, rotZ + radius * Math.sin(a));
+    const count = Math.ceil(Math.abs(to - from) * radius / 2.4);
+    let prev = point(from, bottom + 1);
+    for (let i = 0; i <= count; i++) {
+      const a = THREE.MathUtils.lerp(from, to, i / count);
+      const y = THREE.MathUtils.lerp(bottom, top, i / count);
+      const tip = point(a, y + 1);
+      rail(point(a, y - .02), tip);
+      if (i) {
+        rail(prev, tip);
+        const mid = tip.clone();
+        mid.y -= .48;
+        prev.y -= .48;
+        rail(prev, mid);
+      }
+      prev = tip;
+    }
+    // Split sloped handrails into short collision spans following the pitch.
+    const spans = Math.max(1, Math.ceil(Math.abs(top - bottom) / .4));
+    for (let i = 0; i < spans; i++) {
+      const a = THREE.MathUtils.lerp(from, to, i / spans);
+      const end = THREE.MathUtils.lerp(from, to, (i + 1) / spans);
+      b.rings.push({
+        cx: 0, cz: rotZ, rInner: radius - .045, rOuter: radius + .045,
+        startAngle: Math.min(a, end), endAngle: Math.max(a, end),
+        minY: THREE.MathUtils.lerp(bottom, top, i / spans),
+        maxY: THREE.MathUtils.lerp(bottom, top, (i + 1) / spans) + 1,
+        climbable: false, blocksWater: false
+      });
+    }
+  }
+  function ascent(side: number, distance: number, y0: number, y1: number) {
+    const flights = 6, steps = 16, tread = .38, landing = 2.32;
+    const rise = (y1 - y0) / (flights * steps);
+    const sector = (from: number, to: number, y: number) => {
+      const a = angleAt(side, from), end = angleAt(side, to);
+      ring(stairR - 2.5, galleryR, y - .52, y, Math.min(a, end), Math.max(a, end));
+    };
+    for (let f = 0; f < flights; f++) {
+      const bottom = y0 + f * steps * rise;
+      const top = bottom + steps * rise;
+      const end = distance + steps * tread;
+      for (let i = 0; i < steps; i++) {
+        sector(distance + i * tread, distance + (i + 1) * tread, bottom + (i + 1) * rise);
+      }
+      sector(end, end + landing, top);
+      const a = angleAt(side, end + landing / 2);
+      b.addCylinderColumn(stairR * Math.cos(a), rotZ + stairR * Math.sin(a),
+        .52, deckY, top - .52, materials.whiteTile, true, true, false);
+      for (const radius of [stairR - 2.32, stairR + 2.32]) {
+        guard(radius, angleAt(side, distance), angleAt(side, end), bottom, top);
+        if (f < flights - 1 || radius < stairR) {
+          guard(radius, angleAt(side, end), angleAt(side, end + landing), top, top);
+        }
+      }
+      distance = end + landing;
+    }
   }
 
-  // FOUR DIZZYING CHASM SKY-BRIDGES connecting Outer Perforated Cliff Rings directly into the Grand Monolith!
-  b.addBlock(-68.5, -13.5, midRingY - 0.9, midRingY, rotZ - 2.6, rotZ + 2.6, materials.whiteTile, { climbable: true, blocksWater: false });
-  b.addBlock(13.5, 68.5, midRingY - 0.9, midRingY, rotZ - 2.6, rotZ + 2.6, materials.whiteTile, { climbable: true, blocksWater: false });
-  b.addBlock(-69.5, -12.5, highRingY - 1.0, highRingY, rotZ - 2.8, rotZ + 2.8, materials.whiteTile, { climbable: true, blocksWater: false });
-  b.addBlock(12.5, 69.5, highRingY - 1.0, highRingY, rotZ - 2.8, rotZ + 2.8, materials.whiteTile, { climbable: true, blocksWater: false });
-  b.addBlock(-3.4, 3.4, highRingY - 1.0, highRingY, rotZ - chasmR - 1.0, rotZ - 12.5, materials.whiteTile, { climbable: true, blocksWater: false });
-
-  for (const bx of [
-    [-67.5, -19.5],
-    [19.5, 67.5]
-  ] as const) {
-    b.addChromeHandrail({ axis: 'X', crossPos: rotZ - 2.65, startAlong: bx[0], endAlong: bx[1], deckY: highRingY, collide: true });
-    b.addChromeHandrail({ axis: 'X', crossPos: rotZ + 2.65, startAlong: bx[0], endAlong: bx[1], deckY: highRingY, collide: true });
+  for (const y of [midRingY, highRingY]) {
+    const start = y === midRingY ? 60 : 116;
+    const radius = galleryR + .14;
+    const gap = 2.7 / radius;
+    const north = Math.PI * 1.5;
+    guard(radius, angleAt(-1, start + 14), Math.PI - gap, y, y);
+    guard(radius, 2 * Math.PI + gap, angleAt(1, start + 14) + 2 * Math.PI, y, y);
+    if (y === midRingY) {
+      guard(radius, Math.PI + gap, 2 * Math.PI - gap, y, y);
+    } else {
+      guard(radius, Math.PI + gap, north - 3.4 / radius, y, y);
+      guard(radius, north + 3.4 / radius, 2 * Math.PI - gap, y, y);
+    }
+    ring(galleryR, chasmR + .1, y - 1, y, angleAt(-1, start), angleAt(1, start) + 2 * Math.PI);
   }
-  b.addChromeHandrail({ axis: 'Z', crossPos: -3.25, startAlong: rotZ - 67.5, endAlong: rotZ - 19.5, deckY: highRingY, collide: true });
-  b.addChromeHandrail({ axis: 'Z', crossPos: 3.25, startAlong: rotZ - 67.5, endAlong: rotZ - 19.5, deckY: highRingY, collide: true });
+
+  for (const side of [-1, 1]) {
+    b.addChromeHandrail({ axis: 'Z', crossPos: side * 8.65, startAlong: rotZ - 8.65,
+      endAlong: rotZ + 8.65, deckY: midRingY, collide: true });
+    ascent(side, 16, deckY, midRingY);
+    const a = angleAt(side, 66.4), end = angleAt(side, 72);
+    ring(stairR - 2.5, galleryR, midRingY - .7, midRingY, Math.min(a, end), Math.max(a, end));
+    ascent(side, 72, midRingY, highRingY);
+    const exitStart = angleAt(side, 122.4), exitEnd = angleAt(side, 130);
+    ring(stairR - 2.5, galleryR, highRingY - .7, highRingY, Math.min(exitStart, exitEnd), Math.max(exitStart, exitEnd));
+
+    // A shorter climb from the main causeway, with a stop on the open mezzanine.
+    for (const [bottom, top, dz] of [[deckY, midRingY, 14.5], [midRingY, highRingY, -11]]) {
+      const x = side * 6.5;
+      b.addBlock(x - .63, x + .63, bottom, top - .8, rotZ + dz - .75, rotZ + dz);
+      b.addChromePoolLadder({
+        x, z: rotZ + dz, normalX: 0, normalZ: 1, minY: bottom, maxY: top,
+        topExitOffset: 1.1, style: 'steel'
+      });
+    }
+
+    for (const y of [midRingY, highRingY]) {
+      const start = side * (y === highRingY ? monoHalf : 14.5);
+      const finish = side * (galleryR + .1);
+      b.addBlock(Math.min(start, finish), Math.max(start, finish), y - .9, y, rotZ - 2.6, rotZ + 2.6);
+      for (const dz of [-2.48, 2.48]) {
+        b.addChromeHandrail({ axis: 'X', crossPos: rotZ + dz, startAlong: side * 19,
+          endAlong: side * galleryR, deckY: y, collide: true });
+      }
+    }
+    b.addChromeHandrail({ axis: 'Z', crossPos: side * 3.15, startAlong: rotZ - galleryR,
+      endAlong: rotZ - monoHalf, deckY: highRingY, collide: true });
+    for (const z of [rotZ - 61, rotZ - 105]) {
+      b.addCylinderColumn(side * 2.72, z, .68, abyssY, highRingY - 1, materials.whiteTile);
+    }
+    for (const dx of [-1, 1]) {
+      const x = side * 78, z = rotZ + dx * 2.18;
+      b.addCylinderColumn(x, z, .6, abyssY, midRingY - .9, materials.whiteTile);
+      b.addCylinderColumn(x, z, .42, midRingY, highRingY - .9, materials.whiteTile);
+    }
+  }
+  b.addBlock(-3.3, 3.3, highRingY - 1, highRingY, rotZ - galleryR - .1, rotZ - monoHalf);
+  b.addChromeHandrail({ axis: 'X', crossPos: rotZ + monoHalf - .14, startAlong: -10.5,
+    endAlong: 10.5, deckY: highRingY, collide: true });
 
   // --- SECTION 5: THE ZENITH ARCHIVE VAULT (FINAL EXIT OF THE 10-STAGE ARCHIVE!) ---
   onProgress?.(0.76, 'CONSTRUCTING ZENITH ARCHIVE VAULT & DRAMATIC CHASM LIGHTING...');
   await yieldBuildFrame();
 
-  const vaultStartZ = rotZ - chasmR; // -132
-  const vaultEndZ = vaultStartZ - 34.0; // -166
-  const vaultCeilY = highRingY + 19.0; // 53.5
+  const vaultCeilY = highRingY + 18.7;
 
   b.addBlock(-11.0, 11.0, highRingY - 1.2, highRingY, vaultEndZ, vaultStartZ + 8.5, materials.whiteTile, { climbable: true, blocksWater: false });
   b.addBlock(-13.0, -10.8, highRingY - 1.2, vaultCeilY + 1.5, vaultEndZ - 2.0, vaultStartZ + 1.0, materials.whiteTile, { climbable: false, blocksWater: false });
@@ -997,22 +907,22 @@ export async function buildStage10MonolithicChasm(
   gorgeLight.position.set(0, 32.0, 54.0);
   b.group.add(gorgeLight);
 
-  const monoZenithLight = new THREE.PointLight(0xf6f8fc, 440, 210, 1.05);
+  const monoZenithLight = new THREE.PointLight(0xf6f8fc, 155, 210, 1.12);
   monoZenithLight.position.set(0, 74.0, rotZ);
   b.group.add(monoZenithLight);
 
-  const monoCoreLight = new THREE.PointLight(0xfff4e0, 185, 92, 1.18);
+  const monoCoreLight = new THREE.PointLight(0xfff4e0, 28, 72, 1.23);
   monoCoreLight.position.set(0, 46.0, rotZ);
   b.group.add(monoCoreLight);
 
-  const monoLowerLight = new THREE.PointLight(0xa2e8f2, 145, 95, 1.22);
+  const monoLowerLight = new THREE.PointLight(0xa2e8f2, 83, 75, 1.22);
   monoLowerLight.position.set(0, 14.0, rotZ);
   b.group.add(monoLowerLight);
 
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    const rl = new THREE.PointLight(0xc8e4f0, 125, 86, 1.2);
-    rl.position.set(Math.cos(a) * 56.0, 26.0, rotZ + Math.sin(a) * 56.0);
+    const rl = new THREE.PointLight(0xc8e4f0, 145, 118, 1.2);
+    rl.position.set(Math.cos(a) * 110, 26, rotZ + Math.sin(a) * 110);
     b.group.add(rl);
   }
   b.registerWaterLight(0, rotZ, 72.0, 0.90);
@@ -1020,23 +930,24 @@ export async function buildStage10MonolithicChasm(
 
   const fieldData = await b.bakeLevelFieldAsync(
     (t) => onProgress?.(0.78 + t * 0.22, 'BAKING MONOLITHIC CHASM FIELD...'),
-    { centerX: 0, centerZ: -40, sizeX: 196, sizeZ: 280 }
+    bounds
   );
 
   const zones: ZoneDefinition[] = [
-    { id: 's10-gorge', label: 'STAGE 10 · INFINITE PERFORATED CHASM GORGE', minX: -28, maxX: 28, minZ: 16, maxZ: 90 },
+    { id: 's10-gorge', label: 'STAGE 10 · INFINITE PERFORATED CHASM GORGE', minX: -28, maxX: 28, minZ: 8, maxZ: 90 },
     { id: 's10-vault', label: 'STAGE 10 · ZENITH ARCHIVE VAULT', minX: -16, maxX: 16, minZ: vaultEndZ - 4, maxZ: vaultStartZ + 2, minY: 28 },
-    { id: 's10-crown', label: 'STAGE 10 · GRAND MONOLITH SANCTUARY (34.5M)', minX: -24, maxX: 24, minZ: rotZ - 24, maxZ: rotZ + 24, minY: 28 },
-    { id: 's10-high', label: 'STAGE 10 · HIGH CHASM SKY-RING (34.5M)', minX: -82, maxX: 82, minZ: rotZ - 82, maxZ: rotZ + 82, minY: 28 },
-    { id: 's10-mid', label: 'STAGE 10 · MID-CHASM CLIFF GALLERIES (17.5M)', minX: -82, maxX: 82, minZ: rotZ - 82, maxZ: rotZ + 82, minY: 12, maxY: 28 },
-    { id: 's10-chasm', label: 'STAGE 10 · THE INFINITE MONOLITHIC CHASM', minX: -94, maxX: 94, minZ: -170, maxZ: 90 }
+    { id: 's10-crown', label: 'STAGE 10 · ROOFTOP BATH (34.5M)', minX: -24, maxX: 24, minZ: rotZ - 24, maxZ: rotZ + 24, minY: 28 },
+    { id: 's10-high', label: 'STAGE 10 · HIGH CHASM SKY-RING (34.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 28 },
+    { id: 's10-mid', label: 'STAGE 10 · MID-CHASM CLIFF GALLERIES (17.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 12, maxY: 28 },
+    { id: 's10-bath', label: 'STAGE 10 · SUNKEN BATH', minX: -14, maxX: 14, minZ: rotZ - 14, maxZ: rotZ + 14, minY: -1 },
+    { id: 's10-chasm', label: 'STAGE 10 · THE INFINITE MONOLITHIC CHASM', minX: -160, maxX: 160, minZ: vaultStartZ - 4, maxZ: 90 }
   ];
 
   return {
     index: 9,
     code: 'STAGE 10',
     title: 'THE MONOLITHIC CHASM',
-    subtitle: '1,360-STORY INFINITE ABYSS // GRAND STEPPED WATER-MONOLITH',
+    subtitle: '304M ROTUNDA // 1,000 FLOORS // ROOFTOP BATH',
     group: b.group,
     colliders: b.colliders,
     cylinders: b.cylinders,
@@ -1077,8 +988,9 @@ export async function buildStage10MonolithicChasm(
       wallBounceCaustic: 0.28,
       underwaterFogColor: 0x020f16,
       underwaterFogDensity: 0.112,
-      planeCenter: [0, -40],
-      planeSize: [380, 380]
+      planeCenter: [0, bounds.centerZ],
+      planeSize: [660, 820],
+      upperBath
     },
     envStyle: {
       fogColor: 0x8ea8b8,

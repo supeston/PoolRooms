@@ -1,13 +1,14 @@
-// node scripts/filmstrip.mjs [--bench-1080p] [1 2 ...]
+// node scripts/filmstrip.mjs [--bench-1080p] [1 2 ...] or --chasm for Stage 10 routes and views
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+const chasm = process.argv.includes('--chasm');
 const benchmarkOnly = process.argv.includes('--bench-1080p');
 const viewport = benchmarkOnly ? {width:1920, height:1080} : {width:1280, height:720};
-const requested = process.argv.slice(2).filter(arg => arg !== '--bench-1080p').map(Number);
+const requested = chasm ? [10] : process.argv.slice(2).filter(arg => arg !== '--bench-1080p').map(Number);
 const stages = requested.length ? requested : Array.from({length: 10}, (_, i) => i+1);
 if (stages.some(n => !Number.isInteger(n) || n < 1 || n > 10)) throw Error('Expected stages 1..10');
 const output = 'filmstrips';
@@ -38,6 +39,7 @@ try {
     const gpu = await page.evaluate(installInspector);
     console.log(gpu);
     if (/SwiftShader|llvmpipe|WARP|Basic Render Driver/i.test(gpu)) throw Error('Hardware WebGL required');
+    if (chasm) return (await import('./chasm.mjs')).inspectChasm(page);
     for (const stage of stages) {
       if (stage !== stages[0]) await switchStage(stage);
       const name = 'stage' + String(stage).padStart(2,'0');
@@ -204,7 +206,7 @@ async function installInspector() {
       4: 'Canal:7,1,12:25,5,-8',
       5: 'Oculus:0,2,-141:2,22,-176',
       9: 'Shaft:0,18,38:-16,63,-4',
-      10: 'Rotunda:6,6,2:0,49,-56'
+      10: 'Rotunda:3,3,-94:0,49,-144'
     }[l.index+1];
     const rows = overview ? (detail ? 2 : 1) : kind === 'tiles' ? 2 : 4;
     const w = cols === 2 ? 720 : 416, h = w*9/16;
