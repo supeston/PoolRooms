@@ -3,29 +3,7 @@ import * as THREE from 'three';
 import { BuiltLevel, WATER_LEVEL } from '../types';
 import { PoolMaterialSet } from '../tileMaterial';
 
-import { buildStage01GlassBlockHalls } from '../levels/stage01GlassBlockHalls';
-import { buildStage02InfiniteCauseway } from '../levels/stage02InfiniteCauseway';
-import { buildStage03SunkenPurgatory } from '../levels/stage03SunkenPurgatory';
-import { buildStage04EndlessAqueduct } from '../levels/stage04EndlessAqueduct';
-import { buildStage05AbyssalBasilica } from '../levels/stage05AbyssalBasilica';
-import { buildStage06EmeraldSpiral } from '../levels/stage06EmeraldSpiral';
-import { buildStage07SunlitMaze } from '../levels/stage07SunlitMaze';
-import { buildStage08SlantedSkylights } from '../levels/stage08SlantedSkylights';
-import { buildStage09CofferedPlunge } from '../levels/stage09CofferedPlunge';
-import { buildStage10MonolithicChasm } from '../levels/stage10MonolithicChasm';
-
-const STAGE_BUILDERS: ReadonlyArray<(m: PoolMaterialSet) => Promise<BuiltLevel>> = [
-  buildStage01GlassBlockHalls,
-  buildStage02InfiniteCauseway,
-  buildStage03SunkenPurgatory,
-  buildStage04EndlessAqueduct,
-  buildStage05AbyssalBasilica,
-  buildStage06EmeraldSpiral,
-  buildStage07SunlitMaze,
-  buildStage08SlantedSkylights,
-  buildStage09CofferedPlunge,
-  buildStage10MonolithicChasm
-];
+import { buildMonolithicChasm } from '../levels/monolithicChasm';
 
 function makeFastGridTexture(bg: string, line: string, tiles = 6): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -185,7 +163,6 @@ async function run(): Promise<void> {
 
   try {
   const params = new URLSearchParams(window.location.search);
-  const stageNum = Math.max(1, Math.min(STAGE_BUILDERS.length, parseInt(params.get('stage') ?? '2', 10) || 2));
   const showCol = params.get('col') === '1';
   const useFog = params.get('fog') === '1';
 
@@ -210,7 +187,7 @@ async function run(): Promise<void> {
     return 0;
   }) as unknown as typeof window.setTimeout;
 
-  const level = await STAGE_BUILDERS[stageNum - 1](mats);
+  const level = await buildMonolithicChasm(mats);
 
   window.requestAnimationFrame = origRaf;
   window.setTimeout = origTimeout;
@@ -297,11 +274,11 @@ async function run(): Promise<void> {
     renderer.setScissor(vx, vy, cellW, cellH);
     renderer.render(scene, cam);
 
-    const text = `[S${String(stageNum).padStart(2, '0')}] ${s.label}  pos(${s.px.toFixed(0)},${s.py.toFixed(0)},${s.pz.toFixed(0)}) -> (${s.tx.toFixed(0)},${s.ty.toFixed(0)},${s.tz.toFixed(0)})`;
+    const text = `[S01] ${s.label}  pos(${s.px.toFixed(0)},${s.py.toFixed(0)},${s.pz.toFixed(0)}) -> (${s.tx.toFixed(0)},${s.ty.toFixed(0)},${s.tz.toFixed(0)})`;
     labelCell(hud, text, vx, row * cellH, cellW, cellH);
   }
 
-  document.title = `READY_STAGE_${stageNum}`;
+  document.title = `READY_STAGE_1`;
   } catch (err) {
     hud.fillStyle = '#330000';
     hud.fillRect(0, 0, W, H);

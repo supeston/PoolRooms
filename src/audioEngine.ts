@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AudioProfile, ColliderBox, ColliderCylinder } from './types';
+import { ColliderBox, ColliderCylinder } from './types';
 import {
   AcousticEnvironmentProbe,
   computeAcousticOcclusion,
@@ -50,8 +50,6 @@ export class PoolAudioEngine {
   private roomToneGain: GainNode | null = null;
 
   private liveEmitters: LiveSpatialEmitter[] = [];
-  private activeStageIndex = 0;
-  private currentProfile: AudioProfile = 'stage01-glass-halls';
   private initialized = false;
 
   private currentUnderwater = 0;
@@ -222,17 +220,15 @@ export class PoolAudioEngine {
     this.noiseBuffer = this.createWhiteNoiseBuffer(ctx, 4.5);
     this.startCoreSubmergedAndRoomTone(ctx);
     this.initialized = true;
-    this.rebuildStageEmitters(this.activeStageIndex);
+    this.rebuildStageEmitters();
   }
 
-  setProfile(profile: AudioProfile, stageIndex = 0): void {
-    this.currentProfile = profile;
-    this.activeStageIndex = stageIndex;
+  resetSoundscape(): void {
     if (this.initialized && this.ctx) {
       if (this.masterGain) {
         this.masterGain.gain.setTargetAtTime(0.88, this.ctx.currentTime, 0.32);
       }
-      this.rebuildStageEmitters(stageIndex);
+      this.rebuildStageEmitters();
     }
   }
 
@@ -575,12 +571,12 @@ export class PoolAudioEngine {
     return { output: out, sources, nodes };
   }
 
-  private rebuildStageEmitters(stageIndex: number): void {
+  private rebuildStageEmitters(): void {
     if (!this.ctx || !this.dryBus || !this.reverbInputBus || !this.noiseBuffer) return;
     this.clearStageEmitters();
 
     const ctx = this.ctx;
-    const specs = getStageSoundscapeEmitters(stageIndex);
+    const specs = getStageSoundscapeEmitters();
 
     for (let i = 0; i < specs.length; i++) {
       const spec = specs[i];
@@ -799,7 +795,7 @@ export class PoolAudioEngine {
     }
 
     if (this.roomToneGain) {
-      const baseTone = this.currentProfile === 'stage04-azure-spires' ? 0.015 : 0.028;
+      const baseTone = 0.028;
       this.roomToneGain.gain.setTargetAtTime(baseTone * (1.0 - this.currentUnderwater * 0.85), now, 0.15);
     }
 
@@ -1445,26 +1441,6 @@ export class PoolAudioEngine {
     if (fromWater) {
       this.playSpatialWaterDrip(mx - 0.2, my - 0.5, mz, 0.18, 0.036);
       this.playSpatialWaterDrip(mx + 0.25, my - 0.6, mz, 0.34, 0.030);
-    }
-  }
-
-  playLevelTransition(): void {
-    if (!this.initialized || !this.ctx || !this.reverbInputBus) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    for (const [i, freq] of [110, 164.81, 220].entries()) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(i === 0 ? 0.15 : 0.075, now + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
-      osc.connect(g);
-      g.connect(this.reverbInputBus);
-      osc.start(now);
-      osc.stop(now + 2.5);
     }
   }
 

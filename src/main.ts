@@ -2,44 +2,13 @@
 import * as THREE from 'three';
 import './style.css';
 import { BuiltLevel, EnvPreset, LevelEnvironmentStyle, ShadowRig, WATER_LEVEL } from './types';
-import { createPoolMaterialsAsync, PoolMaterialSet } from './tileMaterial';
+import { createPoolMaterials, prepareTileMaps } from './tileMaterial';
 import { createDarkWaterSystem } from './waterShader';
 import { BodycamPlayerController } from './playerController';
 import { PoolAudioEngine } from './audioEngine';
 import { createPostProcessingPipeline } from './postProcessing';
 
-import { buildStage01GlassBlockHalls } from './levels/stage01GlassBlockHalls';
-import { buildStage02InfiniteCauseway } from './levels/stage02InfiniteCauseway';
-import { buildStage03SunkenPurgatory } from './levels/stage03SunkenPurgatory';
-import { buildStage04EndlessAqueduct } from './levels/stage04EndlessAqueduct';
-import { buildStage05AbyssalBasilica } from './levels/stage05AbyssalBasilica';
-import { buildStage06EmeraldSpiral } from './levels/stage06EmeraldSpiral';
-import { buildStage07SunlitMaze } from './levels/stage07SunlitMaze';
-import { buildStage08SlantedSkylights } from './levels/stage08SlantedSkylights';
-import { buildStage09CofferedPlunge } from './levels/stage09CofferedPlunge';
-import { buildStage10MonolithicChasm } from './levels/stage10MonolithicChasm';
-
-interface StageRegistryEntry {
-  shortName: string;
-  tag: string;
-  build: (
-    materials: PoolMaterialSet,
-    onProgress?: (t: number, msg: string) => void
-  ) => Promise<BuiltLevel>;
-}
-
-const STAGE_REGISTRY: ReadonlyArray<StageRegistryEntry> = [
-  { shortName: 'Glass-Block Halls', tag: 'THRESHOLD', build: buildStage01GlassBlockHalls },
-  { shortName: 'The Infinite LED Causeway', tag: 'HORIZON MAZE', build: buildStage02InfiniteCauseway },
-  { shortName: 'The Sunken Purgatory', tag: 'ENDLESS SILO', build: buildStage03SunkenPurgatory },
-  { shortName: 'The Endless Aqueduct', tag: 'CANAL GALLERY', build: buildStage04EndlessAqueduct },
-  { shortName: 'The Abyssal Amphitheater', tag: 'ROTUNDA BASILICA', build: buildStage05AbyssalBasilica },
-  { shortName: 'Emerald Spiral Labyrinth', tag: 'HELIX ARCHES', build: buildStage06EmeraldSpiral },
-  { shortName: 'The Sunlit Rounded Maze', tag: 'BULLNOSE COURTS', build: buildStage07SunlitMaze },
-  { shortName: 'Slanted Skylight Galleries', tag: 'PRISM VAULTS', build: buildStage08SlantedSkylights },
-  { shortName: 'Coffered Plunge Pavilion', tag: 'WAFFLE RAMPS', build: buildStage09CofferedPlunge },
-  { shortName: 'The Monolithic Chasm', tag: 'FINALE ABYSS', build: buildStage10MonolithicChasm }
-];
+import { buildMonolithicChasm } from './levels/monolithicChasm';
 
 const nextPaintFrame = (): Promise<void> =>
   new Promise((resolve) => {
@@ -361,10 +330,26 @@ async function compileSceneNonBlocking(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera
 ): Promise<void> {
-  if (typeof renderer.compileAsync === 'function') {
-    await renderer.compileAsync(scene, camera);
-  } else {
+  // Both the composer and the water passes render into linear targets. Compiling
+  // against the canvas would build unused sRGB variants of every material.
+  const target = new THREE.WebGLRenderTarget(1, 1);
+  const previous = renderer.getRenderTarget();
+  const planes = renderer.clippingPlanes;
+  const empty = new THREE.Scene();
+  try {
+    renderer.setRenderTarget(target);
+    // Three r170 updates its global clipping state at render time. Queue the
+    // reflected and direct programs together before waiting on the driver.
+    renderer.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0))];
+    renderer.render(empty, camera);
     renderer.compile(scene, camera);
+    renderer.clippingPlanes = planes;
+    renderer.render(empty, camera);
+    await renderer.compileAsync(scene, camera);
+  } finally {
+    renderer.clippingPlanes = planes;
+    renderer.setRenderTarget(previous);
+    target.dispose();
   }
 }
 
@@ -378,17 +363,11 @@ async function bootstrap(): Promise<void> {
   const overlay = document.getElementById('overlay') as HTMLDivElement;
   const glassCard = document.getElementById('glass-card') as HTMLDivElement;
   const enterBtn = document.getElementById('enter-btn') as HTMLButtonElement;
-  const levelGrid = document.getElementById('level-grid') as HTMLDivElement;
   const camHud = document.getElementById('cam-hud') as HTMLDivElement;
   const camZone = document.getElementById('cam-zone') as HTMLSpanElement;
   const camTime = document.getElementById('cam-time') as HTMLSpanElement;
   const hintBar = document.getElementById('hint-bar') as HTMLDivElement;
   const ladderHint = document.getElementById('ladder-hint') as HTMLDivElement;
-  const transitionVeil = document.getElementById('transition-veil') as HTMLDivElement;
-  const transitionStageLabel = document.getElementById('transition-stage-label') as HTMLDivElement;
-  const transitionFill = document.getElementById('transition-fill') as HTMLDivElement;
-  const transitionPct = document.getElementById('transition-pct') as HTMLDivElement;
-  const transitionStatus = document.getElementById('transition-status') as HTMLDivElement;
   const chapterBanner = document.getElementById('chapter-banner') as HTMLDivElement;
   const chapterCode = document.getElementById('chapter-code') as HTMLParagraphElement;
   const chapterTitle = document.getElementById('chapter-title') as HTMLHeadingElement;
@@ -402,14 +381,8 @@ async function bootstrap(): Promise<void> {
     loaderStatus.textContent = msg;
   };
 
-  const setTransitionProgress = (pct: number, msg: string) => {
-    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-    transitionFill.style.width = `${clamped}%`;
-    transitionPct.textContent = `${clamped}%`;
-    transitionStatus.textContent = msg;
-  };
-
   setLoadProgress(2, 'INITIALIZING WEBGL2 HDR PIPELINE...');
+  const tileMaps = prepareTileMaps();
   await nextPaintFrame();
 
   const renderer = new THREE.WebGLRenderer({
@@ -458,9 +431,7 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(water.mesh, water.bathMesh);
 
-  const materials = await createPoolMaterialsAsync(water.contact, (frac, label) => {
-    setLoadProgress(6 + frac * 38, label);
-  });
+  const materials = createPoolMaterials(water.contact, await tileMaps);
   setLoadProgress(46, 'INITIALIZING HYDRODYNAMIC WAVE & POST-PROCESSING PIPELINE...');
   await nextPaintFrame();
 
@@ -479,12 +450,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const urlParams = new URLSearchParams(window.location.search);
-  const initialParam = parseInt(urlParams.get('level') ?? urlParams.get('stage') ?? '1', 10);
-  const startIdx = Number.isFinite(initialParam)
-    ? THREE.MathUtils.clamp(initialParam - 1, 0, STAGE_REGISTRY.length - 1)
-    : 0;
-
-  let activeLevel: BuiltLevel = await STAGE_REGISTRY[startIdx].build(materials, (t, msg) => {
+  const activeLevel = await buildMonolithicChasm(materials, (t, msg) => {
     setLoadProgress(48 + t * 32, msg);
   });
   scene.add(activeLevel.group);
@@ -495,49 +461,11 @@ async function bootstrap(): Promise<void> {
   let levelWarmthGrade = 0.06;
   let levelSsaoIntensity = 0.90;
   let levelBloomIntensity = 0.36;
-  let isTransitioning = false;
   let finaleTriggered = false;
   let hintTimeoutId: number | null = null;
   let chapterTimeoutId: number | null = null;
   let hasEnteredOnce = false;
   let simulationPaused = false;
-
-  const levelButtons: HTMLButtonElement[] = [];
-  const syncActiveLevelButton = () => {
-    for (let i = 0; i < levelButtons.length; i++) {
-      levelButtons[i].classList.toggle('active', i === activeLevel.index);
-    }
-  };
-
-  STAGE_REGISTRY.forEach((entry, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'level-pill';
-    const mainWrap = document.createElement('span');
-    mainWrap.className = 'level-pill-main';
-    const numSpan = document.createElement('span');
-    numSpan.className = 'level-num';
-    numSpan.textContent = String(idx + 1).padStart(2, '0');
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'level-name';
-    nameSpan.textContent = entry.shortName;
-    mainWrap.append(numSpan, nameSpan);
-    const tagSpan = document.createElement('span');
-    tagSpan.className = 'level-tag';
-    tagSpan.textContent = entry.tag;
-    btn.append(mainWrap, tagSpan);
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      audio.init();
-      if (idx !== activeLevel.index) {
-        void transitionToLevel(idx, true);
-      } else {
-        controller.enterAndLock();
-      }
-    });
-    levelButtons.push(btn);
-    levelGrid.appendChild(btn);
-  });
 
   glassCard.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -596,7 +524,7 @@ async function bootstrap(): Promise<void> {
       fieldData: lvl.fieldData
     });
 
-    audio.setProfile(env.audioProfile, lvl.index);
+    audio.resetSoundscape();
     levelBaseExposure = env.baseExposure;
     currentExposure = levelBaseExposure;
     fog.color.copy(airFogColor);
@@ -617,7 +545,6 @@ async function bootstrap(): Promise<void> {
         : 0.36;
 
     updateTexelSnappedShadowRig(lvl.shadowRig, lvl.spawnPosition);
-    syncActiveLevelButton();
   };
 
   setLoadProgress(82, 'GENERATING ENVIRONMENT REFLECTION CUBEMAPS...');
@@ -721,7 +648,7 @@ async function bootstrap(): Promise<void> {
   );
   post.render(0.016);
 
-  setLoadProgress(100, 'TEN-STAGE ARCHIVE READY');
+  setLoadProgress(100, 'STAGE 01 READY');
   await nextPaintFrame();
 
   overlay.classList.remove('hidden');
@@ -730,103 +657,16 @@ async function bootstrap(): Promise<void> {
     loader.remove();
   }, 600);
 
-  async function transitionToLevel(nextIndex: number, enterImmediately = false): Promise<void> {
-    if (isTransitioning || nextIndex < 0 || nextIndex >= STAGE_REGISTRY.length) return;
-    isTransitioning = true;
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyR' || !finaleTriggered || e.repeat) return;
     finaleTriggered = false;
     finaleCard.classList.add('hidden');
-    ladderHint.classList.add('hidden');
-    audio.playLevelTransition();
-
-    const targetEntry = STAGE_REGISTRY[nextIndex];
-    transitionStageLabel.textContent = `STAGE ${String(nextIndex + 1).padStart(2, '0')} · ${targetEntry.shortName.toUpperCase()}`;
-    setTransitionProgress(4, 'PREPARING STAGE TRANSITION...');
-
-    if (enterImmediately) {
-      controller.enterAndLock();
-    }
-
-    transitionVeil.classList.remove('hidden');
-    transitionVeil.classList.add('active');
-    await nextPaintFrame();
-    await new Promise<void>((r) => window.setTimeout(r, 220));
-
-    setTransitionProgress(12, 'RELEASING PREVIOUS ARCHITECTURE...');
-    await nextPaintFrame();
-    scene.remove(activeLevel.group);
-    activeLevel.dispose();
-
-    const nextLevel = await targetEntry.build(materials, (t, msg) => {
-      setTransitionProgress(14 + t * 62, msg);
-    });
-
-    activeLevel = nextLevel;
-    scene.add(activeLevel.group);
-
-    setTransitionProgress(80, 'CONFIGURING ACOUSTICS & ENVIRONMENT...');
-    await nextPaintFrame();
     applyLevelEnvironment(activeLevel);
-    underwaterBlend = 0;
-    post.update(0, 0, 0, currentExposure, levelWarmthGrade,
-      activeLevel.waterStyle.underwaterFogColor, levelSsaoIntensity, levelBloomIntensity);
-
     spawnPlayer();
-
-    setTransitionProgress(88, 'PRE-COMPILING STAGE SHADERS...');
-    await nextPaintFrame();
-    await compileSceneNonBlocking(renderer, scene, camera);
-
-    setTransitionProgress(95, 'WARMING PLANAR WATER & SHADOW RIG...');
-    await nextPaintFrame();
-    water.update(
-      renderer,
-      scene,
-      camera,
-      0.016,
-      0,
-      controller.position,
-      controller.velocity,
-      0,
-      controller.flashlight.position,
-      warmDir,
-      0
-    );
-    post.render(0.016);
-
-    setTransitionProgress(100, 'STAGE READY');
-    await nextPaintFrame();
-
-    transitionVeil.classList.remove('active');
-    transitionVeil.classList.add('hidden');
+    underwaterBlend = 0;
+    controller.enterAndLock();
     showChapterBanner(activeLevel);
-    isTransitioning = false;
-  }
-
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR' && finaleTriggered) {
-      finaleTriggered = false;
-      finaleCard.classList.add('hidden');
-      void transitionToLevel(0, true);
-      return;
-    }
-    if (e.code === 'BracketLeft' && !e.repeat) {
-      const prev = (activeLevel.index - 1 + STAGE_REGISTRY.length) % STAGE_REGISTRY.length;
-      void transitionToLevel(prev, controller.playing);
-      return;
-    }
-    if (e.code === 'BracketRight' && !e.repeat) {
-      const next = (activeLevel.index + 1) % STAGE_REGISTRY.length;
-      void transitionToLevel(next, controller.playing);
-      return;
-    }
-    if (e.altKey && e.code.startsWith('Digit')) {
-      const digit = parseInt(e.code.replace('Digit', ''), 10);
-      const idx = digit === 0 ? 9 : digit - 1;
-      if (idx >= 0 && idx < STAGE_REGISTRY.length && idx !== activeLevel.index) {
-        e.preventDefault();
-        void transitionToLevel(idx, controller.playing);
-      }
-    }
+    camHud.classList.remove('hidden');
   });
 
   const enterExperience = () => {
@@ -876,7 +716,6 @@ async function bootstrap(): Promise<void> {
   const renderFrame = (dt: number, elapsed: number, setView?: () => void) => {
     materials.update(elapsed);
     skyDome.update(elapsed);
-    activeLevel.update(elapsed, camera.position);
 
     const snapshot = controller.update(
       dt,
@@ -891,9 +730,10 @@ async function bootstrap(): Promise<void> {
     }
 
     setView?.();
+    activeLevel.update(elapsed, camera.position);
     updateTexelSnappedShadowRig(activeLevel.shadowRig, camera.position);
 
-    if (!isTransitioning && !finaleTriggered && controller.playing) {
+    if (!finaleTriggered && controller.playing) {
       const ex = activeLevel.exitTrigger;
       const p = snapshot.position;
       if (
@@ -904,15 +744,11 @@ async function bootstrap(): Promise<void> {
         p.z >= ex.minZ &&
         p.z <= ex.maxZ
       ) {
-        if (ex.nextLevelIndex >= 0) {
-          void transitionToLevel(ex.nextLevelIndex);
-        } else {
-          finaleTriggered = true;
-          audio.fadeOutToSilence();
-          camHud.classList.add('hidden');
-          ladderHint.classList.add('hidden');
-          finaleCard.classList.remove('hidden');
-        }
+        finaleTriggered = true;
+        audio.fadeOutToSilence();
+        camHud.classList.add('hidden');
+        ladderHint.classList.add('hidden');
+        finaleCard.classList.remove('hidden');
       }
     }
 
@@ -1001,15 +837,14 @@ async function bootstrap(): Promise<void> {
     renderer.info.autoReset = false;
     Object.assign(window, { poolInspector: {
       renderer, controller, camera, water, materials, post, renderFrame,
-      level: () => activeLevel,
-      ready: () => !isTransitioning
+      level: () => activeLevel
     } });
     return;
   }
 
   const animate = () => {
     requestAnimationFrame(animate);
-    if (simulationPaused || isTransitioning) return;
+    if (simulationPaused) return;
     renderFrame(Math.min(clock.getDelta(), .05), clock.elapsedTime);
   };
   animate();

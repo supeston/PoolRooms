@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BuiltLevel, ZoneDefinition } from '../types';
 import { PoolMaterialSet } from '../tileMaterial';
+import { addTidalWell, connectChambers, wellSpawn, wellZones } from './tidalWell';
 import { PoolLevelBuilder, yieldBuildFrame } from './levelUtils';
 
 function createVertexColoredGeo<T extends THREE.BufferGeometry>(geo: T, aoBottom: number, aoTop: number): T {
@@ -166,11 +167,11 @@ function createExactPierBoxGeo(width: number, height: number, depth: number): TH
   return geo;
 }
 
-export async function buildStage10MonolithicChasm(
+export async function buildMonolithicChasm(
   materials: PoolMaterialSet,
   onProgress?: (t: number, msg: string) => void
 ): Promise<BuiltLevel> {
-  onProgress?.(0.04, 'EXCAVATING INFINITE CURVED PERFORATED GORGE (PHOTOS 9 & 10 — PURE GEOMETRY)...');
+  onProgress?.(0.04, 'CARVING THE GORGE...');
   const b = new PoolLevelBuilder(materials, new THREE.Color(2.45, 2.52, 2.58));
 
   const shadowRig = b.createShadowKeyLight({
@@ -209,7 +210,8 @@ export async function buildStage10MonolithicChasm(
   const portal = { angle: -Math.PI / 2, halfArc: 2.5 * chasmDeltaAng, minY: highRingY - 0.2, maxY: highRingY + 18 };
   const vaultStartZ = rotZ - chasmR;
   const vaultEndZ = vaultStartZ - 34;
-  const bounds = { centerX: 0, centerZ: (vaultEndZ + 90) / 2, sizeX: 2 * chasmR + 16, sizeZ: 106 - vaultEndZ };
+  // Double both axes and resolution to keep the original field's texel centers.
+  const bounds = { centerX: 0, centerZ: 98, sizeX: 640, sizeZ: 872, resolution: 384 };
 
   b.addBlock(-160, 160, abyssY - 2, abyssY, vaultEndZ - 8, 98, materials.accentTile, { climbable: false });
 
@@ -219,7 +221,8 @@ export async function buildStage10MonolithicChasm(
 
   b.addBlock(-5.5, 5.5, abyssY, deckY, 72, 86);
   b.addBlock(-3.2, 3.2, abyssY, deckY, rotZ + chasmR - 0.1, 72);
-  b.addBlock(-22, 22, abyssY, gorgeDetailTopY, 86, 89.2, materials.whiteTile, { climbable: false });
+  b.addBlock(-22, 22, deckY + 8, gorgeDetailTopY, 86, 89.2, materials.whiteTile, { climbable: false });
+  b.addBlock(-22, 22, abyssY, deckY, 86, 89.2, materials.whiteTile, { climbable: false });
   for (const x of [-28.5, 28.5]) {
     b.addBlock(x - 7.5, x + 7.5, abyssY, gorgeDetailTopY, 5, 26, materials.whiteTile, { climbable: false });
   }
@@ -855,7 +858,7 @@ export async function buildStage10MonolithicChasm(
   b.addChromeHandrail({ axis: 'X', crossPos: rotZ + monoHalf - .14, startAlong: -10.5,
     endAlong: 10.5, deckY: highRingY, collide: true });
 
-  // --- SECTION 5: THE ZENITH ARCHIVE VAULT (FINAL EXIT OF THE 10-STAGE ARCHIVE!) ---
+  // --- SECTION 5: THE ZENITH ARCHIVE VAULT ---
   onProgress?.(0.76, 'CONSTRUCTING ZENITH ARCHIVE VAULT & DRAMATIC CHASM LIGHTING...');
   await yieldBuildFrame();
 
@@ -919,35 +922,42 @@ export async function buildStage10MonolithicChasm(
   monoLowerLight.position.set(0, 14.0, rotZ);
   b.group.add(monoLowerLight);
 
+  const rotundaLights: THREE.PointLight[] = [];
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
     const rl = new THREE.PointLight(0xc8e4f0, 145, 118, 1.2);
     rl.position.set(Math.cos(a) * 110, 26, rotZ + Math.sin(a) * 110);
     b.group.add(rl);
+    rotundaLights.push(rl);
   }
   b.registerWaterLight(0, rotZ, 72.0, 0.90);
   b.registerWaterLight(0, 56.0, 36.0, 0.78);
 
+  onProgress?.(.78, 'RAISING THE TIDAL WELL...');
+  await yieldBuildFrame();
+  addTidalWell(b, deckY);
   const fieldData = await b.bakeLevelFieldAsync(
-    (t) => onProgress?.(0.78 + t * 0.22, 'BAKING MONOLITHIC CHASM FIELD...'),
+    (t) => onProgress?.(0.84 + t * 0.16, 'BAKING MONOLITHIC CHASM FIELD...'),
     bounds
   );
 
+  const updateChambers = connectChambers(b, rotundaLights);
   const zones: ZoneDefinition[] = [
-    { id: 's10-gorge', label: 'STAGE 10 · INFINITE PERFORATED CHASM GORGE', minX: -28, maxX: 28, minZ: 8, maxZ: 90 },
-    { id: 's10-vault', label: 'STAGE 10 · ZENITH ARCHIVE VAULT', minX: -16, maxX: 16, minZ: vaultEndZ - 4, maxZ: vaultStartZ + 2, minY: 28 },
-    { id: 's10-crown', label: 'STAGE 10 · ROOFTOP BATH (34.5M)', minX: -24, maxX: 24, minZ: rotZ - 24, maxZ: rotZ + 24, minY: 28 },
-    { id: 's10-high', label: 'STAGE 10 · HIGH CHASM SKY-RING (34.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 28 },
-    { id: 's10-mid', label: 'STAGE 10 · MID-CHASM CLIFF GALLERIES (17.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 12, maxY: 28 },
-    { id: 's10-bath', label: 'STAGE 10 · SUNKEN BATH', minX: -14, maxX: 14, minZ: rotZ - 14, maxZ: rotZ + 14, minY: -1 },
-    { id: 's10-chasm', label: 'STAGE 10 · THE INFINITE MONOLITHIC CHASM', minX: -160, maxX: 160, minZ: vaultStartZ - 4, maxZ: 90 }
+    ...wellZones,
+    { id: 's1-gorge', label: 'STAGE 01 · INFINITE PERFORATED CHASM GORGE', minX: -28, maxX: 28, minZ: 8, maxZ: 90 },
+    { id: 's1-vault', label: 'STAGE 01 · ZENITH ARCHIVE VAULT', minX: -16, maxX: 16, minZ: vaultEndZ - 4, maxZ: vaultStartZ + 2, minY: 28 },
+    { id: 's1-crown', label: 'STAGE 01 · ROOFTOP BATH (34.5M)', minX: -24, maxX: 24, minZ: rotZ - 24, maxZ: rotZ + 24, minY: 28 },
+    { id: 's1-high', label: 'STAGE 01 · HIGH CHASM SKY-RING (34.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 28 },
+    { id: 's1-mid', label: 'STAGE 01 · MID-CHASM CLIFF GALLERIES (17.5M)', minX: -chasmR, maxX: chasmR, minZ: vaultStartZ, maxZ: 8, minY: 12, maxY: 28 },
+    { id: 's1-bath', label: 'STAGE 01 · SUNKEN BATH', minX: -14, maxX: 14, minZ: rotZ - 14, maxZ: rotZ + 14, minY: -1 },
+    { id: 's1-chasm', label: 'STAGE 01 · THE INFINITE MONOLITHIC CHASM', minX: -160, maxX: 160, minZ: vaultStartZ - 4, maxZ: 90 }
   ];
 
   return {
-    index: 9,
-    code: 'STAGE 10',
+    index: 0,
+    code: 'STAGE 01',
     title: 'THE MONOLITHIC CHASM',
-    subtitle: '304M ROTUNDA // 1,000 FLOORS // ROOFTOP BATH',
+    subtitle: 'THE TIDAL WELL // FOLLOW THE RISING ARCADES',
     group: b.group,
     colliders: b.colliders,
     cylinders: b.cylinders,
@@ -961,10 +971,9 @@ export async function buildStage10MonolithicChasm(
       minY: highRingY - 0.5,
       maxY: highRingY + 13.0,
       minZ: vaultEndZ - 1.5,
-      maxZ: vaultEndZ + 5.5,
-      nextLevelIndex: -1
+      maxZ: vaultEndZ + 5.5
     },
-    spawnPosition: new THREE.Vector3(0, deckY, 75.0),
+    spawnPosition: wellSpawn.clone(),
     spawnYaw: 0,
     fieldData,
     shadowRig,
@@ -1011,13 +1020,13 @@ export async function buildStage10MonolithicChasm(
       ssaoIntensity: 0.94,
       bloomIntensity: 0.44,
       cameraFar: 4600,
-      audioProfile: 'stage10-monolithic-chasm',
       tileTint: 0xf4f7fa,
       accentTint: 0x526872,
       causticTint: 0x80e8f0,
       defaultFlashlightOn: false
     },
-    update(elapsedTime: number) {
+    update(elapsedTime: number, cameraPos: THREE.Vector3) {
+      updateChambers(cameraPos.z);
       b.updateAnimatedShafts(elapsedTime);
     },
     dispose() {

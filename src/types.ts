@@ -78,7 +78,6 @@ export interface ExitTrigger {
   maxY: number;
   minZ: number;
   maxZ: number;
-  nextLevelIndex: number;
 }
 
 export interface LevelFieldData {
@@ -131,18 +130,6 @@ export type EnvPreset =
   | 'golden-gallery'
   | 'monolith-chasm';
 
-export type AudioProfile =
-  | 'stage01-glass-halls'
-  | 'stage02-perforated-abyss'
-  | 'stage03-sunken-purgatory'
-  | 'stage04-azure-spires'
-  | 'stage05-abyssal-basilica'
-  | 'stage06-emerald-spiral'
-  | 'stage07-sunlit-maze'
-  | 'stage08-slanted-skylights'
-  | 'stage09-coffered-plunge'
-  | 'stage10-monolithic-chasm';
-
 export interface LevelEnvironmentStyle {
   fogColor: number;
   fogDensity: number;
@@ -162,7 +149,6 @@ export interface LevelEnvironmentStyle {
   ssaoIntensity?: number;
   bloomIntensity?: number;
   cameraFar?: number;
-  audioProfile: AudioProfile;
   hasSkyDome?: boolean;
   skyTopColor?: number;
   skyHorizonColor?: number;

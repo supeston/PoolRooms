@@ -3299,26 +3299,15 @@ export class PoolLevelBuilder {
     const candidates: MergeCandidate[] = [];
     const emptyGroupsToClean: THREE.Group[] = [];
     const tempBox = new THREE.Box3();
-    const instMatrix = new THREE.Matrix4();
-    const instBox = new THREE.Box3();
 
     const collectFrom = (container: THREE.Object3D) => {
       for (const child of container.children) {
         if (child instanceof THREE.InstancedMesh) {
-          if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
-          const gBox = child.geometry.boundingBox;
-          if (gBox && child.count > 0) {
-            let minY = Infinity;
-            let maxY = -Infinity;
-            for (let i = 0; i < child.count; i++) {
-              child.getMatrixAt(i, instMatrix);
-              instMatrix.premultiply(child.matrixWorld);
-              instBox.copy(gBox).applyMatrix4(instMatrix);
-              if (instBox.min.y < minY) minY = instBox.min.y;
-              if (instBox.max.y > maxY) maxY = instBox.max.y;
-            }
-            child.userData.worldMinY = minY;
-            child.userData.worldMaxY = maxY;
+          if (child.count > 0) {
+            child.computeBoundingBox();
+            tempBox.copy(child.boundingBox!).applyMatrix4(child.matrixWorld);
+            child.userData.worldMinY = tempBox.min.y;
+            child.userData.worldMaxY = tempBox.max.y;
           }
           continue;
         }
@@ -3425,8 +3414,8 @@ export class PoolLevelBuilder {
       return false;
     };
 
+    const neighbors: SolidBoxRecord[] = [];
     const collectEdgeCoverage = (
-      selfIdx: number,
       nAxis: 0 | 1 | 2,
       pPlane: number,
       outAxis: 0 | 1 | 2,
@@ -3437,9 +3426,7 @@ export class PoolLevelBuilder {
       r1: number
     ): Array<[number, number]> => {
       const spans: Array<[number, number]> = [];
-      for (let j = 0; j < solidBoxes.length; j++) {
-        if (j === selfIdx) continue;
-        const o = solidBoxes[j];
+      for (const o of neighbors) {
         if (o.min[nAxis] > pPlane + PLANE_TOL || o.max[nAxis] < pPlane - PLANE_TOL) continue;
         if (outSign < 0) {
           if (o.min[outAxis] >= edgeCoord - EXTEND_TOL || o.max[outAxis] < edgeCoord - PLANE_TOL) continue;
@@ -3483,6 +3470,17 @@ export class PoolLevelBuilder {
       const meta = rec.meta;
       if (!meta) continue;
 
+      // All 24 edge tests use the same nearby boxes. A separate broad phase
+      // keeps distant steps and tunnel trim out of the interval calculations.
+      neighbors.length = 0;
+      for (const box of solidBoxes) {
+        if (box === rec) continue;
+        if (box.min[0] > rec.max[0] + PLANE_TOL || box.max[0] < rec.min[0] - PLANE_TOL ||
+            box.min[1] > rec.max[1] + PLANE_TOL || box.max[1] < rec.min[1] - PLANE_TOL ||
+            box.min[2] > rec.max[2] + PLANE_TOL || box.max[2] < rec.min[2] - PLANE_TOL) continue;
+        neighbors.push(box);
+      }
+
       const cx = (meta.minX + meta.maxX) * 0.5;
       const cy = (meta.minY + meta.maxY) * 0.5;
       const cz = (meta.minZ + meta.maxZ) * 0.5;
@@ -3504,10 +3502,10 @@ export class PoolLevelBuilder {
         const v1 = rec.max[f.vAxis];
         if (u1 - u0 < 0.005 || v1 - v0 < 0.005) continue;
 
-        const covNegU = collectEdgeCoverage(bi, f.nAxis, pPlane, f.uAxis, -1, u0, f.vAxis, v0, v1);
-        const covPosU = collectEdgeCoverage(bi, f.nAxis, pPlane, f.uAxis, 1, u1, f.vAxis, v0, v1);
-        const covNegV = collectEdgeCoverage(bi, f.nAxis, pPlane, f.vAxis, -1, v0, f.uAxis, u0, u1);
-        const covPosV = collectEdgeCoverage(bi, f.nAxis, pPlane, f.vAxis, 1, v1, f.uAxis, u0, u1);
+        const covNegU = collectEdgeCoverage(f.nAxis, pPlane, f.uAxis, -1, u0, f.vAxis, v0, v1);
+        const covPosU = collectEdgeCoverage(f.nAxis, pPlane, f.uAxis, 1, u1, f.vAxis, v0, v1);
+        const covNegV = collectEdgeCoverage(f.nAxis, pPlane, f.vAxis, -1, v0, f.uAxis, u0, u1);
+        const covPosV = collectEdgeCoverage(f.nAxis, pPlane, f.vAxis, 1, v1, f.uAxis, u0, u1);
 
         const uSplits = [u0, u1];
         const vSplits = [v0, v1];
@@ -3777,10 +3775,11 @@ export class PoolLevelBuilder {
       centerZ: number;
       sizeX: number;
       sizeZ: number;
+      resolution?: number;
     }
   ): Promise<LevelFieldData> {
     this.optimizeStaticMeshes();
-    const N = 192;
+    const N = customBounds?.resolution ?? 192;
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
@@ -3828,6 +3827,7 @@ export class PoolLevelBuilder {
     const inRingXZ = (wx: number, wz: number, r: ColliderRing): boolean => {
       const dx = wx - r.cx;
       const dz = wz - r.cz;
+      if (Math.abs(dx) > r.rOuter || Math.abs(dz) > r.rOuter) return false;
       const d = Math.hypot(dx, dz);
       if (d < r.rInner || d > r.rOuter) return false;
       const start = r.startAngle ?? 0;
@@ -3841,19 +3841,24 @@ export class PoolLevelBuilder {
     };
     const lowCeilings = this.colliders.filter((b) => b.minY > 1.8 && b.minY < 7.2 && b.maxX - b.minX < 280);
 
-    const rowChunk = 32;
+    const cylinders = this.cylinders.filter(c => !c.inverted && c.maxY > WATER_LEVEL - .04 && c.minY < WATER_LEVEL + .6);
+    const rowChunk = Math.ceil(N / 6);
     for (let zStart = 0; zStart < N; zStart += rowChunk) {
       const zEnd = Math.min(N, zStart + rowChunk);
       for (let iz = zStart; iz < zEnd; iz++) {
         const wz = centerZ + ((iz + 0.5) / N - 0.5) * sizeZ;
+        const crossesRow = (b: ColliderBox) => wz >= b.minZ && wz <= b.maxZ;
+        const floors = floorBoxes.filter(crossesRow);
+        const blockers = waterBlockers.filter(crossesRow);
+        const ceilings = lowCeilings.filter(crossesRow);
+        const posts = cylinders.filter(c => Math.abs(wz - c.cz) <= c.radius);
         for (let ix = 0; ix < N; ix++) {
           const wx = centerX + ((ix + 0.5) / N - 0.5) * sizeX;
           const idx = iz * N + ix;
 
           let floorY = -36.0;
-          for (let k = 0; k < floorBoxes.length; k++) {
-            const b = floorBoxes[k];
-            if (wx >= b.minX && wx <= b.maxX && wz >= b.minZ && wz <= b.maxZ) {
+          for (const b of floors) {
+            if (wx >= b.minX && wx <= b.maxX) {
               if (b.maxY > floorY) floorY = b.maxY;
             }
           }
@@ -3865,9 +3870,8 @@ export class PoolLevelBuilder {
           }
 
           let blocked = false;
-          for (let k = 0; k < waterBlockers.length; k++) {
-            const b = waterBlockers[k];
-            if (wx >= b.minX && wx <= b.maxX && wz >= b.minZ && wz <= b.maxZ) {
+          for (const b of blockers) {
+            if (wx >= b.minX && wx <= b.maxX) {
               blocked = true;
               break;
             }
@@ -3881,15 +3885,12 @@ export class PoolLevelBuilder {
             }
           }
           if (!blocked) {
-            for (let k = 0; k < this.cylinders.length; k++) {
-              const c = this.cylinders[k];
-              if (c.maxY > WATER_LEVEL - 0.04 && c.minY < WATER_LEVEL + 0.6 && !c.inverted) {
-                const dx = wx - c.cx;
-                const dz = wz - c.cz;
-                if (dx * dx + dz * dz <= c.radius * c.radius) {
-                  blocked = true;
-                  break;
-                }
+            for (const c of posts) {
+              const dx = wx - c.cx;
+              const dz = wz - c.cz;
+              if (dx * dx + dz * dz <= c.radius * c.radius) {
+                blocked = true;
+                break;
               }
             }
           }
@@ -3912,9 +3913,8 @@ export class PoolLevelBuilder {
           rawLitWater[idx] = isOpenWater * THREE.MathUtils.clamp(lit, 0, 1);
 
           let enclosure = 0.94;
-          for (let k = 0; k < lowCeilings.length; k++) {
-            const c = lowCeilings[k];
-            if (wx >= c.minX && wx <= c.maxX && wz >= c.minZ && wz <= c.maxZ) {
+          for (const c of ceilings) {
+            if (wx >= c.minX && wx <= c.maxX) {
               const hFactor = THREE.MathUtils.clamp((c.minY - 2.2) / 5.0, 0, 1);
               enclosure = Math.min(enclosure, 0.72 + 0.22 * hFactor);
             }

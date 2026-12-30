@@ -3,6 +3,30 @@ import { join } from 'node:path';
 
 // Eye-level shots, plus a few high angles for checking the full layout.
 const views = {
+  inlet: [
+    ['Inlet', 0,.82,402, 0,.52,350],
+    ['Recess', 1.6,.82,379, -3.5,.36,375],
+    ['Outlet', 0,.82,346, 0,9,302],
+    ['Twin stair', 0,.82,335, 18,3,329],
+    ['Pool', 0,.4,280, 0,24,192],
+    ['Zenith', 0,.5,268, 1,54,265]
+  ],
+  well: [
+    ['Water', 20,.32,310, 0,5,344],
+    ['Steps', 14,2.6,330.4, 30,6,324],
+    ['First landing', 36,8.26,323, 65,4,250],
+    ['Gallery', 68,14.26,268, 71,14,247],
+    ['Side', 73,8.26,268, 0,16,279],
+    ['Crown', 0,38.26,203, 0,6,327]
+  ],
+  passage: [
+    ['Threshold', 0,38.26,205, 0,37,190],
+    ['Stair head', 0,38.26,188, 0,2,104],
+    ['Passage', 0,22,150, 0,2,100],
+    ['Glow', 0,6,113, 0,3,86],
+    ['Causeway', 0,2.26,93, 0,6,67],
+    ['Reverse', 1,2.26,75, 0,4,90]
+  ],
   entry: [
     ['Causeway', 0,2.26,75, 0,4,-130],
     ['Gorge', -2,2.26,48, 1,39,34],
@@ -72,12 +96,18 @@ const views = {
 export async function inspectChasm(page) {
   const dir = join('filmstrips','chasm');
   await mkdir(dir, {recursive: true});
-  const metrics = await page.evaluate(checkRoutes);
-  console.table(metrics);
-  await writeFile(join(dir,'stairs.json'), JSON.stringify(metrics,null,2));
-  const sequence = await page.evaluate(captureWalk);
-  await writeFile(join(dir,'walk.png'),Buffer.from(sequence.split(',')[1],'base64'));
+  const wellOnly = process.argv.includes('--well');
+  console.table(await page.evaluate(checkWell));
+  if (!wellOnly) {
+    const metrics = await page.evaluate(checkRoutes);
+    console.table(metrics);
+    await writeFile(join(dir,'stairs.json'), JSON.stringify(metrics,null,2));
+    const sequence = await page.evaluate(captureWalk);
+    await writeFile(join(dir,'walk.png'),Buffer.from(sequence.split(',')[1],'base64'));
+    await page.evaluate(checkRestart);
+  }
   for (const [name, shots] of Object.entries(views)) {
+    if (wellOnly && name === 'entry') break;
     const png = await page.evaluate(specs => {
       const {renderer,camera,renderFrame,controller,level,post} = poolInspector;
       const canvas = document.createElement('canvas');
@@ -236,4 +266,142 @@ function captureWalk() {
     player.setPlayingState(false);
   }
   return canvas.toDataURL();
+}
+
+function checkWell() {
+  const {controller: player, water, level} = poolInspector;
+  const l = level();
+  const key = (code, down) => window.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {code}));
+  const p = player.position;
+  let time = 0;
+  function verify(ok, what) {
+    if (!ok) throw Error(what + ' at ' + p.toArray().join(','));
+  }
+  const tick = dt => player.update(dt, time += dt, water.sampleWavePhysics);
+  function start(position, dt) {
+    player.setPlayingState(false);
+    player.loadLevel(l.colliders,l.cylinders,l.ladders,l.currents,l.zones,position,0,false,l.rings);
+    player.setPlayingState(true);
+    for(let i=0;i<20;i++) tick(dt);
+    key('KeyW',true);
+    key('ShiftLeft',true);
+  }
+  function walkTo(x, z, seconds, dt) {
+    for (let i=0; i<seconds/dt; i++) {
+      if (Math.hypot(p.x-x,p.z-z) < .35) return;
+      player.yaw = Math.atan2(p.x-x,p.z-z);
+      tick(dt);
+    }
+    verify(false, 'Blocked en route to ' + [x,z]);
+  }
+  const runs = [];
+  for (const [side, hz] of [[1,60],[-1,30]]) {
+    const dt = 1/hz;
+    start(l.spawnPosition,dt);
+    verify(l.index === 0 && tick(dt).motionState === 'wading','Flooded spawn');
+    const wave = Array.from({length:120},(_,i) => water.sampleWaveHeight(0,398,i/30));
+    verify(Math.max(...wave)-Math.min(...wave) > .05, 'Still water');
+    walkTo(0,332,32,dt);
+    verify(player.grounded && p.y < 0, 'Missing shallow shelf');
+    let peakRise = 0;
+    for (let frame=0;frame<100*hz;frame++) {
+      const d = Math.atan2(side*p.x,p.z-268)*64;
+      if (d > 200) break;
+      const next = (d + .8)/64;
+      player.yaw = Math.atan2(p.x-side*64*Math.sin(next),p.z-268-64*Math.cos(next));
+      const lastY = p.y;
+      tick(dt);
+      peakRise = Math.max(peakRise,Math.abs(p.y-lastY));
+      verify(player.grounded && peakRise < .2, 'Broken flight');
+    }
+    verify(Math.abs(p.y-36.72)<.01 && p.z<205,'Top gallery unreachable');
+    walkTo(0,195,6,dt);
+    walkTo(0,75,45,dt);
+    verify(Math.abs(p.y-.72)<.01, 'Causeway not reached');
+    runs.push({side,hz,peakRise,exitY:p.y});
+  }
+  // Swim out of the deep end at each ladder without snapping back onto it.
+  for (let i=0; i<8; i++) {
+    const a = i*Math.PI/4;
+    start(l.spawnPosition.clone().set(52*Math.cos(a),-1.3,268+52*Math.sin(a)),1/60);
+    verify(tick(1/60).motionState === 'swimming', 'Deep pool is not swimmable');
+    walkTo(60*Math.cos(a),268+60*Math.sin(a),8,1/60);
+    verify(Math.abs(p.y+.72)<.01 && player.grounded, 'Shelf unreachable');
+  }
+  for (let n=0;n<6;n++) {
+    const y = 6.72+n*6, r=69;
+    const a = (6+(n+1)*31-1.5)/64;
+    start(l.spawnPosition.clone().set(64*Math.sin(a),y,268+64*Math.cos(a)),1/60);
+    walkTo(r*Math.sin(a),268+r*Math.cos(a),4,1/60);
+    verify(Math.abs(p.y-y)<.01 && player.grounded,'Landing disconnected from gallery');
+    start(l.spawnPosition.clone().set(r,y,268),1/30);
+    let d=0;
+    for(let i=0;i<3000 && d<Math.PI*2;i++) {
+      const a = Math.atan2(p.z-268,p.x);
+      player.yaw = Math.atan2(p.x-r*Math.cos(a+.012),p.z-268-r*Math.sin(a+.012));
+      tick(1/30);
+      d += (Math.atan2(p.z-268,p.x)-a+Math.PI*3)%(2*Math.PI)-Math.PI;
+      verify(player.grounded && Math.abs(p.y-y)<.01, 'Gallery gap');
+    }
+    verify(d>=Math.PI*2, 'Gallery circuit blocked');
+    walkTo(75,268,5,1/30);
+    verify(Math.abs(p.y-y)<.01,'Recess floor');
+  }
+  player.setPlayingState(false);
+  return runs;
+}
+
+// Force a GPU read after each frame to include any deferred driver work.
+export function measurePassage() {
+  const { controller, level, renderer, renderFrame } = poolInspector;
+  const l = level();
+  const gl = renderer.getContext();
+  const pixel = new Uint8Array(4);
+  const frame = dt => {
+    const start = performance.now();
+    renderFrame(dt, time += dt);
+    gl.readPixels(gl.drawingBufferWidth/2, gl.drawingBufferHeight/2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    if (!pixel[0] && !pixel[1] && !pixel[2]) throw Error('Black frame at '+controller.position.z);
+    if (gl.getError() || gl.isContextLost() || poolInspector.level() !== l) throw Error('Lost scene');
+    return performance.now() - start;
+  };
+  controller.loadLevel(l.colliders,l.cylinders,l.ladders,l.currents,l.zones,
+    l.spawnPosition.clone().set(0,36.72,205),0,false,l.rings);
+  controller.setPlayingState(true);
+  let time = 0;
+  const programs = renderer.info.programs.length;
+  for (let i=0; i<20; i++) frame(1/60);
+  for (const code of ['KeyW','ShiftLeft']) window.dispatchEvent(new KeyboardEvent('keydown',{code}));
+  const samples = [];
+  while (controller.position.z > 72) {
+    const z = controller.position.z;
+    controller.pitch = -.04 - .35*Math.max(0,Math.min(1,(z-103)/8,(196-z)/8));
+    const ms = frame(.05);
+    samples.push({z:+z.toFixed(1), ms:+ms.toFixed(2)});
+    if (samples.length > 1100 || z-controller.position.z < .01 || z-controller.position.z > .3) {
+      throw Error('Interrupted walk at '+controller.position.toArray().join(','));
+    }
+  }
+  controller.setPlayingState(false);
+  if (renderer.info.programs.length !== programs) throw Error('Additional GPU program compiled on descent');
+  samples.sort((a,b)=>a.ms-b.ms);
+  const percentile = p => samples[Math.floor(samples.length*p)].ms;
+  return {frames:samples.length,median:percentile(.5),p95:percentile(.95),p99:percentile(.99),
+    worst:samples.slice(-5),programs,finalPrograms:renderer.info.programs.length};
+}
+
+function checkRestart() {
+  const {controller, level, renderFrame} = poolInspector;
+  const l = level();
+  controller.loadLevel(l.colliders,l.cylinders,l.ladders,l.currents,l.zones,
+    l.spawnPosition.clone().set(0,34.5,l.exitTrigger.maxZ-.5),0,false,l.rings);
+  controller.setPlayingState(true);
+  renderFrame(1/60,0);
+  const card = document.getElementById('finale-card');
+  if (card.classList.contains('hidden')) throw Error('Missing finale');
+  window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR'}));
+  const state = renderFrame(1/60,1/60);
+  if (!card.classList.contains('hidden') || level() !== l || state.motionState !== 'wading'
+    || controller.position.distanceTo(l.spawnPosition) > .1) throw Error('Failed to restart in flooded passage');
+  controller.setPlayingState(false);
 }
