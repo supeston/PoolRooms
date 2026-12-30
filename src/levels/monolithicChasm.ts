@@ -221,8 +221,8 @@ export async function buildMonolithicChasm(
 
   b.addBlock(-5.5, 5.5, abyssY, deckY, 72, 86);
   b.addBlock(-3.2, 3.2, abyssY, deckY, rotZ + chasmR - 0.1, 72);
-  b.addBlock(-22, 22, deckY + 8, gorgeDetailTopY, 86, 89.2, materials.whiteTile, { climbable: false });
-  b.addBlock(-22, 22, abyssY, deckY, 86, 89.2, materials.whiteTile, { climbable: false });
+  b.addBlock(-22, 22, deckY + 8, gorgeDetailTopY, 86, 86.4, materials.whiteTile, { climbable: false });
+  b.addBlock(-22, 22, abyssY, deckY, 86, 86.4, materials.whiteTile, { climbable: false });
   for (const x of [-28.5, 28.5]) {
     b.addBlock(x - 7.5, x + 7.5, abyssY, gorgeDetailTopY, 5, 26, materials.whiteTile, { climbable: false });
   }

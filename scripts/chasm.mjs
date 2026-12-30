@@ -20,12 +20,12 @@ const views = {
     ['Crown', 0,38.26,203, 0,6,327]
   ],
   passage: [
-    ['Threshold', 0,38.26,205, 0,37,190],
-    ['Stair head', 0,38.26,188, 0,2,104],
-    ['Passage', 0,22,150, 0,2,100],
-    ['Glow', 0,6,113, 0,3,86],
-    ['Causeway', 0,2.26,93, 0,6,67],
-    ['Reverse', 1,2.26,75, 0,4,90]
+    ['Threshold', -2.7,38.26,194.6, 0,37.8,191.5],
+    ['Stair head', 0,38.26,188, 0,1.1,86],
+    ['Passage', 0,24.2,150, 0,1.1,86],
+    ['Glow', 0,10.45,113, 0,1.1,86],
+    ['Causeway', 0,2.26,90, 0,2,86],
+    ['Reverse', 1,2.26,78, 0,2.6,86]
   ],
   entry: [
     ['Causeway', 0,2.26,75, 0,4,-130],
@@ -98,6 +98,7 @@ export async function inspectChasm(page) {
   await mkdir(dir, {recursive: true});
   const wellOnly = process.argv.includes('--well');
   console.table(await page.evaluate(checkWell));
+  await page.evaluate(checkPauseView);
   if (!wellOnly) {
     const metrics = await page.evaluate(checkRoutes);
     console.table(metrics);
@@ -268,6 +269,23 @@ function captureWalk() {
   return canvas.toDataURL();
 }
 
+function checkPauseView() {
+  const { controller, camera, renderFrame, level } = poolInspector;
+  const l = level();
+  controller.loadLevel(l.colliders,l.cylinders,l.ladders,l.currents,l.zones,
+    l.spawnPosition.clone().set(0,.72,78),Math.PI,false,l.rings);
+  controller.setPlayingState(true);
+  controller.pitch = .19;
+  renderFrame(1/60,0);
+  const view = camera.quaternion.clone();
+  for (const playing of [false, true]) {
+    controller.setPlayingState(playing);
+    renderFrame(1/60,1);
+    if (view.angleTo(camera.quaternion) > .01) throw Error('Camera turned on pause/resume');
+  }
+  controller.setPlayingState(false);
+}
+
 function checkWell() {
   const {controller: player, water, level} = poolInspector;
   const l = level();
@@ -319,6 +337,8 @@ function checkWell() {
     walkTo(0,75,45,dt);
     verify(Math.abs(p.y-.72)<.01, 'Causeway not reached');
     runs.push({side,hz,peakRise,exitY:p.y});
+    walkTo(0,195,45,dt);
+    verify(player.grounded && Math.abs(p.y-36.72)<.01, 'Return through tunnel blocked');
   }
   // Swim out of the deep end at each ladder without snapping back onto it.
   for (let i=0; i<8; i++) {
@@ -375,7 +395,7 @@ export function measurePassage() {
   const samples = [];
   while (controller.position.z > 72) {
     const z = controller.position.z;
-    controller.pitch = -.04 - .35*Math.max(0,Math.min(1,(z-103)/8,(196-z)/8));
+    controller.pitch = -.04 - .32*Math.max(0,Math.min(1,(z-90)/6,(196-z)/8));
     const ms = frame(.05);
     samples.push({z:+z.toFixed(1), ms:+ms.toFixed(2)});
     if (samples.length > 1100 || z-controller.position.z < .01 || z-controller.position.z > .3) {

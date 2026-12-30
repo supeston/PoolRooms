@@ -66,42 +66,94 @@ function floodedPassage(b: PoolLevelBuilder) {
   }
 }
 
-// A single uninterrupted stair in the second tunnel brings both water surfaces
-// onto the same world plane without ever repositioning the camera.
+const stairHead = outlet - 4;
+const entranceHalf = 1.2;
+const exitHalf = .8;
+const deckOverhang = .08;
+const deckSegments = 192;
+
 function lightTunnel(b: PoolLevelBuilder, deckY: number) {
-  const { whiteTile, cobaltMosaicTile } = b.materials;
-  const start = outlet - 4;
-  const end = 104;
-  const sections = 12;
-  const dz = (start - end) / sections;
-  const dy = (crown - deckY) / sections;
-  b.addBlock(-4, 4, crown - 1, crown, start, outlet - .1);
-  b.addStaircase({ axis: '-Z', startPos: start, endPos: end, crossMin: -4, crossMax: 4,
-    startY: crown, endY: deckY, baseY: -.5, steps: sections * 16 });
-  b.addBlock(-4, 4, -.5, deckY, 89.2, end);
-  for (const side of [-1, 1]) {
-    const x = side * 4.3;
-    b.addBlock(x - .6, x + .6, -.5, crown + 9, 89.2, outlet, whiteTile, wall);
-    b.addChromeHandrail({ axis: 'Z', crossPos: 3.35 * side, startAlong: 86, endAlong: end, deckY, collide: true });
-  }
-  for (let i = -1; i <= sections; i++) {
-    const z = start - Math.max(0, i) * dz;
-    const y = crown - Math.max(0, i) * dy;
-    const from = i === -1 ? start : i === sections ? 89.2 : z - dz;
-    const to = i === -1 ? outlet : z;
-    b.addBlock(-4, 4, y + 5, y + 8.2, from, to, whiteTile, wall);
-    b.addSmoothArchedWall({ orientation: 'Z', planeMin: to - .55, planeMax: to,
-      spanMin: -4, spanMax: 4, openCenter: 0, openWidth: 6.5,
-      floorY: y - 1, springY: y + 2.52, topY: y + 5.4, mat: i < 0 ? cobaltMosaicTile : whiteTile });
-    b.addRecessedCeilingLight({ x: 0, ceilingY: y + 5, z: (from + to) / 2, w: 5.4, d: i === sections ? 13 : .34,
-      color: 0xfff4d8, hdrScale: i === sections ? 6 : 2.4, intensity: 0 });
-    for (const side of [-1, 1]) {
-      const x = 3.24 * side;
-      b.addBlock(x - .05, x + .05, y + .21, y + 1.96, to - .4, to - .15, b.skylightMat, trim);
+  const { whiteTile, accentTile } = b.materials;
+  const mouth = 86.4;
+  const foot = mouth + 4.8;
+  const throat = outlet - .4;
+  const spring = 2;
+  const steps = 192;
+  const widthAt = (z: number) => THREE.MathUtils.lerp(exitHalf, entranceHalf,
+    THREE.MathUtils.smoothstep(z, foot, foot + 42));
+  const floorAt = (z: number) => THREE.MathUtils.lerp(deckY, crown,
+    THREE.MathUtils.clamp((z - foot) / (stairHead - foot), 0, 1));
+  const shade = (z: number) => .19 + .61 * Math.exp(-Math.min(z - mouth, throat - z) / 2.3);
+
+  b.addSmoothArchedWall({ orientation: 'Z', planeMin: throat, planeMax: outlet - .04,
+    spanMin: -1.6, spanMax: 1.6, openCenter: 0, openWidth: 2 * entranceHalf,
+    floorY: crown, springY: crown + spring, topY: crown + 3.6, mat: accentTile });
+  b.addSmoothArchedWall({ orientation: 'Z', planeMin: 86, planeMax: mouth,
+    spanMin: -22, spanMax: 22, openCenter: 0, openWidth: 2 * exitHalf,
+    floorY: deckY, springY: deckY + spring, topY: deckY + 8 });
+
+  // The landing ends on the two polygon edges of the gallery, not under its floor.
+  const rim = outlet - deckOverhang;
+  const corner = rim + entranceHalf * Math.tan(Math.PI / deckSegments);
+  const apron = new THREE.Shape([
+    new THREE.Vector2(-entranceHalf, -stairHead), new THREE.Vector2(entranceHalf, -stairHead),
+    new THREE.Vector2(entranceHalf, -corner), new THREE.Vector2(0, -rim),
+    new THREE.Vector2(-entranceHalf, -corner)
+  ]);
+  const landing = new THREE.ExtrudeGeometry(apron, { depth: .94, bevelEnabled: false });
+  landing.rotateX(-Math.PI / 2).translate(0, crown - .94, 0);
+  b.colliders.push({ minX: -entranceHalf, maxX: entranceHalf, minY: crown - .94, maxY: crown,
+    minZ: stairHead, maxZ: outlet, climbable: true });
+
+  // Sweep one continuous vault over the steps. Its two end profiles match
+  // the 28-segment-per-quadrant arches at the gallery and the causeway.
+  const positions: number[] = [], indices: number[] = [];
+  const curve = 56;
+  const stride = curve + 3;
+  const sections = [mouth, mouth + .6, mouth + 1.2, mouth + 2.4, foot];
+  for (let i = 1; i <= steps; i++) sections.push(THREE.MathUtils.lerp(foot, stairHead, i / steps));
+  sections.push(stairHead + 1.2, throat - 1.2, throat - .6, throat);
+  for (const [i, z] of sections.entries()) {
+    const r = widthAt(z), y = floorAt(z);
+    positions.push(-r, y - .25, z);
+    for (let k = 0; k <= curve; k++) {
+      const a = k * Math.PI / curve;
+      positions.push(-r * Math.cos(a), y + spring + r * Math.sin(a), z);
     }
+    positions.push(r, y - .25, z);
+    if (!i) continue;
+    const prev = sections[i - 1];
+    for (let j = 0; j < stride - 1; j++) {
+      const k = (i - 1) * stride + j;
+      indices.push(k, k + 1, k + stride, k + 1, k + stride + 1, k + stride);
+    }
+    if (prev < stairHead) {
+      const ao = shade((prev + z) / 2);
+      b.addBlock(-r, r, -.5, floorAt(prev), prev, z, whiteTile, { aoTop: ao, aoBottom: ao });
+    }
+    const half = widthAt(prev);
+    for (const side of [-1, 1]) {
+      b.colliders.push({ minX: side < 0 ? -2 : half, maxX: side < 0 ? -half : 2,
+        minY: floorAt(prev), maxY: y + 4, minZ: prev, maxZ: z, climbable: false });
+    }
+    b.colliders.push({ minX: -r, maxX: r, minY: floorAt(prev) + spring + half - .18,
+      maxY: y + 4, minZ: prev, maxZ: z, climbable: false, blocksWater: false });
   }
-  b.addSmoothArchedWall({ orientation: 'Z', planeMin: 85.92, planeMax: 89.2, spanMin: -22, spanMax: 22,
-    openCenter: 0, openWidth: 7, floorY: deckY, springY: deckY + 2.8, topY: deckY + 8, mat: whiteTile });
+  const vault = new THREE.BufferGeometry();
+  vault.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  vault.setIndex(indices);
+  for (const geo of [landing, vault]) {
+    applyWorldTileUVsAndAO(geo, 0, 0, 0, deckY, crown);
+    const {position, color} = geo.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const ao = shade(Math.min(position.getZ(i), throat));
+      color.setXYZ(i, ao, ao, ao);
+    }
+    const mesh = new THREE.Mesh(geo, whiteTile);
+    mesh.castShadow = mesh.receiveShadow = true;
+    b.group.add(mesh);
+    b.disposables.push(geo);
+  }
 }
 
 function arcades(b: PoolLevelBuilder) {
@@ -124,14 +176,15 @@ function arcades(b: PoolLevelBuilder) {
   const arches = new THREE.InstancedMesh(arch, whiteTile, bayCount * decks);
   arches.castShadow = arches.receiveShadow = true;
   const lamp = new THREE.BoxGeometry(4.8, .08, .35);
-  const lamps = new THREE.InstancedMesh(lamp, b.skylightMat, bayCount * decks);
+  const lamps = new THREE.InstancedMesh(lamp, b.skylightMat, bayCount * decks - 1);
+  let lampIndex = 0;
   const dummy = new THREE.Object3D();
   b.group.add(arches, lamps);
   b.disposables.push(arch, lamp, arches, lamps);
   for (let n = 0; n < decks; n++) {
     const y = firstDeck + n * pitch;
-    b.addCircularWalkwayRing({cx: 0, cz: centerZ, rInner: landingR, rOuter: radius + .08,
-      minY: y - .94, maxY: y, segments: 192, useExactRing: true });
+    b.addCircularWalkwayRing({cx: 0, cz: centerZ, rInner: landingR, rOuter: radius + deckOverhang,
+      minY: y - .94, maxY: y, segments: deckSegments, useExactRing: true });
     b.addCircularWalkwayRing({cx: 0, cz: centerZ, rInner: landingR - .04, rOuter: landingR + .1,
       minY: y - .74, maxY: y - .46, segments: 192, collide: false, castShadow: false, mat: cobaltMosaicTile });
     for (let i = 0; i < bayCount; i++) {
@@ -141,9 +194,10 @@ function arcades(b: PoolLevelBuilder) {
       dummy.position.copy(point(pierR, a, y));
       dummy.updateMatrix();
       arches.setMatrixAt(idx, dummy.matrix);
+      if (n === decks - 1 && i === bayCount * .75) continue;
       dummy.position.copy(point(74, a, y + 5.02));
       dummy.updateMatrix();
-      lamps.setMatrixAt(idx, dummy.matrix);
+      lamps.setMatrixAt(lampIndex++, dummy.matrix);
     }
   }
   for (let i = 0; i < bayCount; i++) {
@@ -269,7 +323,7 @@ export function addTidalWell(b: PoolLevelBuilder, deckY: number) {
   b.addHollowCylinderShell({
     ...pool, radius, thickness: 2, minY: firstDeck, maxY: crown + pitch, segments: 192, mat: accentTile,
     openings: [
-      {angle: -Math.PI / 2, halfArc: Math.asin(3.7 / radius), minY: crown, maxY: crown + 5}
+      {angle: -Math.PI / 2, halfArc: Math.asin(entranceHalf / radius), minY: crown - .45, maxY: crown + 3.4}
     ]
   });
   b.addCircularWalkwayRing({...pool, rInner: 59, rOuter: radius + .1, minY: -12, maxY: shallows,
@@ -304,9 +358,8 @@ export function connectChambers(b: PoolLevelBuilder, rotundaLights: THREE.PointL
   const wellLights = [
     light(398, 3.6, 0xb1f1ff, 21, 19), light(378, 3.6, 0xffe6bd, 21, 19),
     light(358, 3.6, 0xb1f1ff, 21, 19), light(331, 9, 0xc3f5ff, 92, 47),
-    light(266, 48, 0xfff9e6, 510, 140), light(201, 40.4, 0xffeac5, 80, 42)
+    light(266, 48, 0xfff9e6, 510, 140), light(225, 40.4, 0xffeac5, 80, 42)
   ];
-  light(92, 4.6, 0xfff0d0, 84, 32);
 
   const well: THREE.Mesh[] = [], chasm: THREE.Mesh[] = [];
   const box = new THREE.Box3();

@@ -724,7 +724,7 @@ async function bootstrap(): Promise<void> {
       levelBaseLuminance
     );
 
-    if (!controller.playing && !finaleTriggered) {
+    if (!hasEnteredOnce) {
       camera.rotation.y = activeLevel.spawnYaw + Math.sin(elapsed * 0.22) * 0.06;
       camera.rotation.x = -0.04 + Math.cos(elapsed * 0.17) * 0.02;
     }
