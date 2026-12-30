@@ -95,6 +95,7 @@ export class BodycamPlayerController {
   private stepParity = 1;
   private swimStrokeAccum = 0;
   private swimPulse = 0;
+  private strokeSide = 1;
 
   private ladderRungAccum = 0;
   private ladderCyclePhase = 0;
@@ -118,7 +119,6 @@ export class BodycamPlayerController {
 
   private grounded = false;
   private wasInWater = false;
-  private wasUnderwater = false;
   private wetLensIntensity = 0;
   private motionState: PlayerMotionState = 'dry';
   private isUnderwater = false;
@@ -236,11 +236,12 @@ export class BodycamPlayerController {
     this.submergedTime = this.deepestEye = this.wetPeak = this.wetLensElapsed = 0;
     this.grounded = false;
     this.wasInWater = false;
-    this.wasUnderwater = false;
     this.wetLensIntensity = 0;
     this.stepAccum = 0;
     this.stepParity = 1;
     this.swimStrokeAccum = 0;
+    this.strokeSide = 1;
+    this.isUnderwater = false;
     this.flashlightOn = defaultFlashlightOn;
     this.flashlightBlend = defaultFlashlightOn ? 1 : 0;
     this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
@@ -802,27 +803,7 @@ export class BodycamPlayerController {
     this.waterDepthAtFeet = Math.max(0, localWaterY - this.position.y);
     const eyeWorldY = this.position.y + EYE_HEIGHT;
     const eyeDepth = localWaterY - eyeWorldY;
-    this.isUnderwater = eyeDepth > (this.wasUnderwater ? -.015 : .03);
-    if (this.isUnderwater) {
-      if (!this.wasUnderwater) {
-        this.callbacks.onSubmerge?.(Math.abs(this.velocity.y) + 1.0);
-        this.callbacks.onRipple?.(this.position.x, this.position.z, .9, .55);
-      }
-      this.submergedTime += clampedDt;
-      this.deepestEye = Math.max(this.deepestEye, eyeDepth);
-      this.wetPeak = this.wetLensElapsed = 0;
-    } else if (this.wasUnderwater) {
-      this.wetPeak = .45 + .30 * (1 - Math.exp(-this.submergedTime * .9))
-        + .25 * (1 - Math.exp(-this.deepestEye * 1.5));
-      this.submergedTime = this.deepestEye = this.wetLensElapsed = 0;
-      this.head.impact.velocity += .86 + .92 * this.wetPeak;
-      this.head.pitch.velocity += .28 * this.wetPeak;
-      this.callbacks.onEmerge?.();
-      this.callbacks.onRipple?.(this.position.x, this.position.z, 1, .58);
-    } else {
-      this.wetLensElapsed += clampedDt;
-    }
-    this.wasUnderwater = this.isUnderwater;
+    const previousVx = this.velocity.x, previousVz = this.velocity.z;
 
     const nearbyLadder = this.findNearbyLadder();
     this.nearLadder = nearbyLadder !== null;
@@ -870,9 +851,6 @@ export class BodycamPlayerController {
       }
     }
     this.wasInWater = nowInWater;
-    const dryTime = 2.45 + 1.5 * this.wetPeak;
-    this.wetLensIntensity = this.wetPeak *
-      (1 - THREE.MathUtils.smoothstep(this.wetLensElapsed, .25, dryTime));
 
     let mantlePitchOffset = 0;
     let mantleRollOffset = 0;
@@ -1065,7 +1043,8 @@ export class BodycamPlayerController {
       if (totalSpeed > 0.32) {
         this.swimStrokeAccum += totalSpeed * clampedDt;
         if (this.swimStrokeAccum >= 1.92) {
-          this.swimStrokeAccum = 0;
+          this.swimStrokeAccum -= 1.92;
+          this.strokeSide *= -1;
           this.swimPulse = 1.0;
           this.callbacks.onSwimStroke?.(totalSpeed, this.isUnderwater);
           if (!this.isUnderwater) {
@@ -1137,10 +1116,13 @@ export class BodycamPlayerController {
     let tilt = this.ladderCamPitch + mantlePitchOffset + breath * .0014;
     let roll = this.ladderCamRoll + mantleRollOffset;
     if (swim) {
-      lift += Math.sin(elapsedTime * 1.75) * .022 + this.swimPulse * .012;
-      sway += Math.cos(elapsedTime * 1.12) * .022;
-      roll += Math.sin(elapsedTime * 1.22) * .006;
-      tilt += this.swimPulse * .006;
+      const stroke = this.strokeSide * Math.sin(Math.PI * this.swimStrokeAccum / 1.92)
+        * THREE.MathUtils.smoothstep(horizSpeed, .25, 2.3);
+      const float = Math.exp(-Math.max(0, eyeDepth) * 1.4);
+      lift += breath * .011 * float + this.swimPulse * .019;
+      sway += stroke * .032 + breath * .006 * float;
+      roll -= stroke * .019;
+      tilt += this.swimPulse * .009 - .008 * Math.tanh(this.velocity.y);
     } else {
       lift += bounce * (wade ? .021 : sprint ? .046 : .03);
       sway += weight * (wade ? .039 : sprint ? .032 : .024);
@@ -1152,10 +1134,18 @@ export class BodycamPlayerController {
         * (.28 + wavePhys.agitation * .24);
       const forwardSlope = wavePhys.slopeX * this.forwardVec.x + wavePhys.slopeZ * this.forwardVec.z;
       const sideSlope = wavePhys.slopeX * this.rightVec.x + wavePhys.slopeZ * this.rightVec.z;
-      lift += coupling * .062 * Math.tanh((localWaterY - WATER_LEVEL) * 3.5);
+      lift += coupling * .094 * Math.tanh((localWaterY - WATER_LEVEL) * 3.5);
       tilt += coupling * .031 * Math.tanh(forwardSlope * 4);
       roll += coupling * .038 * Math.tanh(sideSlope * 4);
     }
+    // Body inertia follows actual acceleration, including braking against a wall.
+    const ax = (this.velocity.x - previousVx) / Math.max(.001, clampedDt);
+    const az = (this.velocity.z - previousVz) / Math.max(.001, clampedDt);
+    const lateral = Math.tanh((ax * this.rightVec.x + az * this.rightVec.z) * .065);
+    const drive = Math.tanh((ax * this.forwardVec.x + az * this.forwardVec.z) * .065);
+    sway -= lateral * .016;
+    tilt += drive * .014;
+    roll -= lateral * .011;
     this.smoothedYawVel *= Math.exp(-9.2 * clampedDt);
     this.smoothedPitchVel *= Math.exp(-10.0 * clampedDt);
     roll -= strafeInput * .012 + this.smoothedYawVel * (swim ? .44 : .29);
@@ -1173,6 +1163,40 @@ export class BodycamPlayerController {
       this.position.z + this.rightVec.z * bobX
     );
     this.camera.rotation.set(this.pitch + pitch, this.yaw, bank, 'YXZ');
+
+    const lens = this.camera.position;
+    const lensDepth = sampleWavePhysics(lens.x, lens.z, elapsedTime).height - lens.y;
+    const wasUnderwater = this.isUnderwater;
+    this.isUnderwater = lensDepth > (wasUnderwater ? -.022 : .028);
+    if (swim) this.motionState = this.isUnderwater ? 'underwater' : 'swimming';
+    if (this.isUnderwater) {
+      if (!wasUnderwater) {
+        this.callbacks.onSubmerge?.(Math.abs(this.velocity.y) + 1.0);
+        // Keep the entry impulse behind the lens so it cannot immediately
+        // pull the surface back below the submersion threshold.
+        const entry = Math.min(1, Math.max(0, -this.velocity.y) * .55);
+        this.callbacks.onRipple?.(lens.x - .44 * this.forwardVec.x, lens.z - .44 * this.forwardVec.z,
+          .08 + .53 * entry, .32);
+      }
+      this.submergedTime += clampedDt;
+      this.deepestEye = Math.max(this.deepestEye, lensDepth);
+      this.wetPeak = this.wetLensElapsed = 0;
+    } else if (wasUnderwater) {
+      const immersion = THREE.MathUtils.smoothstep(this.deepestEye + this.submergedTime * .32, .03, .19);
+      this.wetPeak = .12 + .33 * immersion + .30 * (1 - Math.exp(-this.submergedTime * .9))
+        + .25 * (1 - Math.exp(-this.deepestEye * 1.5));
+      this.submergedTime = this.deepestEye = this.wetLensElapsed = 0;
+      this.head.impact.velocity += .86 * immersion + .92 * this.wetPeak;
+      this.head.pitch.velocity += .28 * this.wetPeak;
+      this.callbacks.onEmerge?.();
+      this.callbacks.onRipple?.(lens.x - .44 * this.forwardVec.x, lens.z - .44 * this.forwardVec.z,
+        .08 + .58 * immersion, .36);
+    } else {
+      this.wetLensElapsed += clampedDt;
+    }
+    const dryTime = 2.45 + 1.5 * this.wetPeak;
+    this.wetLensIntensity = this.wetPeak *
+      (1 - THREE.MathUtils.smoothstep(this.wetLensElapsed, .25, dryTime));
 
     const targetFl = this.flashlightOn ? 1.0 : 0.0;
     this.flashlightBlend += (targetFl - this.flashlightBlend) * (1 - Math.exp(-24.0 * clampedDt));

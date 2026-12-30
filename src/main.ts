@@ -450,13 +450,6 @@ async function bootstrap(): Promise<void> {
   setLoadProgress(6, 'SYNTHESIZING GLAZED PORCELAIN & MOSAIC MAPS...');
   await nextPaintFrame();
 
-  const materials = await createPoolMaterialsAsync((frac, label) => {
-    setLoadProgress(6 + frac * 38, label);
-  });
-
-  setLoadProgress(46, 'INITIALIZING HYDRODYNAMIC WAVE & POST-PROCESSING PIPELINE...');
-  await nextPaintFrame();
-
   const water = createDarkWaterSystem(
     window.innerWidth,
     window.innerHeight,
@@ -465,9 +458,15 @@ async function bootstrap(): Promise<void> {
   );
   scene.add(water.mesh);
 
+  const materials = await createPoolMaterialsAsync(water.contact, (frac, label) => {
+    setLoadProgress(6 + frac * 38, label);
+  });
+  setLoadProgress(46, 'INITIALIZING HYDRODYNAMIC WAVE & POST-PROCESSING PIPELINE...');
+  await nextPaintFrame();
+
   const underwaterParticles = createUnderwaterParticles(scene);
   const audio = new PoolAudioEngine();
-  const post = createPostProcessingPipeline(renderer, scene, camera);
+  const post = createPostProcessingPipeline(renderer, scene, camera, water.contact);
 
   const envCache = new Map<EnvPreset, THREE.Texture>();
   const getEnvMap = (preset: EnvPreset): THREE.Texture => {

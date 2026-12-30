@@ -484,6 +484,16 @@ export class PoolLevelBuilder {
     mesh.position.set(cx, cy, cz);
     mesh.castShadow = castShadow;
     mesh.receiveShadow = receiveShadow;
+    mesh.userData.tileBoxBounds = {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      minZ,
+      maxZ,
+      aoBottom,
+      aoTop
+    };
     this.group.add(mesh);
 
     if (collide) {
@@ -3344,6 +3354,257 @@ export class PoolLevelBuilder {
 
     collectFrom(this.group);
 
+    interface TileBoxMeta {
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      minZ: number;
+      maxZ: number;
+      aoBottom: number;
+      aoTop: number;
+    }
+
+    interface SolidBoxRecord {
+      mesh: THREE.Mesh;
+      min: [number, number, number];
+      max: [number, number, number];
+      meta: TileBoxMeta | null;
+    }
+
+    const solidBoxes: SolidBoxRecord[] = [];
+    for (const c of candidates) {
+      const m = c.mesh;
+      const meta = m.userData.tileBoxBounds as TileBoxMeta | undefined;
+      if (meta && Math.abs(m.quaternion.w) > 0.9999 && m.scale.x === 1 && m.scale.y === 1 && m.scale.z === 1) {
+        solidBoxes.push({
+          mesh: m,
+          min: [meta.minX, meta.minY, meta.minZ],
+          max: [meta.maxX, meta.maxY, meta.maxZ],
+          meta
+        });
+      } else if (
+        m.geometry instanceof THREE.BoxGeometry &&
+        Math.abs(m.quaternion.w) > 0.9999 &&
+        m.geometry.boundingBox
+      ) {
+        tempBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+        solidBoxes.push({
+          mesh: m,
+          min: [tempBox.min.x, tempBox.min.y, tempBox.min.z],
+          max: [tempBox.max.x, tempBox.max.y, tempBox.max.z],
+          meta: null
+        });
+      }
+    }
+
+    const CLOSED_EDGE = 10.0;
+    const PLANE_TOL = 0.025;
+    const EXTEND_TOL = 0.015;
+
+    const mergeIntervals = (intervals: Array<[number, number]>): Array<[number, number]> => {
+      if (intervals.length <= 1) return intervals;
+      intervals.sort((a, b) => a[0] - b[0]);
+      const merged: Array<[number, number]> = [intervals[0]];
+      for (let i = 1; i < intervals.length; i++) {
+        const cur = intervals[i];
+        const prev = merged[merged.length - 1];
+        if (cur[0] <= prev[1] + 0.012) {
+          if (cur[1] > prev[1]) prev[1] = cur[1];
+        } else {
+          merged.push(cur);
+        }
+      }
+      return merged;
+    };
+
+    const isCoveredAt = (merged: ReadonlyArray<[number, number]>, val: number): boolean => {
+      for (let i = 0; i < merged.length; i++) {
+        if (val >= merged[i][0] && val <= merged[i][1]) return true;
+      }
+      return false;
+    };
+
+    const collectEdgeCoverage = (
+      selfIdx: number,
+      nAxis: 0 | 1 | 2,
+      pPlane: number,
+      outAxis: 0 | 1 | 2,
+      outSign: -1 | 1,
+      edgeCoord: number,
+      runAxis: 0 | 1 | 2,
+      r0: number,
+      r1: number
+    ): Array<[number, number]> => {
+      const spans: Array<[number, number]> = [];
+      for (let j = 0; j < solidBoxes.length; j++) {
+        if (j === selfIdx) continue;
+        const o = solidBoxes[j];
+        if (o.min[nAxis] > pPlane + PLANE_TOL || o.max[nAxis] < pPlane - PLANE_TOL) continue;
+        if (outSign < 0) {
+          if (o.min[outAxis] >= edgeCoord - EXTEND_TOL || o.max[outAxis] < edgeCoord - PLANE_TOL) continue;
+        } else {
+          if (o.max[outAxis] <= edgeCoord + EXTEND_TOL || o.min[outAxis] > edgeCoord + PLANE_TOL) continue;
+        }
+        const a = Math.max(r0, o.min[runAxis]);
+        const b = Math.min(r1, o.max[runAxis]);
+        if (b - a > 0.02) spans.push([a, b]);
+      }
+      return mergeIntervals(spans);
+    };
+
+    const addUniqueSplit = (arr: number[], v: number, lo: number, hi: number): void => {
+      if (v <= lo + 0.03 || v >= hi - 0.03) return;
+      for (let i = 0; i < arr.length; i++) {
+        if (Math.abs(arr[i] - v) < 0.025) return;
+      }
+      arr.push(v);
+    };
+
+    // Faces ordered to match triplanar (U, V) coordinates in tileMaterial.ts:
+    // ±X -> (U=Z, V=Y), ±Y -> (U=X, V=Z), ±Z -> (U=X, V=Y)
+    const FACE_SPECS: ReadonlyArray<{
+      nAxis: 0 | 1 | 2;
+      nSign: -1 | 1;
+      uAxis: 0 | 1 | 2;
+      vAxis: 0 | 1 | 2;
+      flipWinding: boolean;
+    }> = [
+      { nAxis: 0, nSign: 1, uAxis: 2, vAxis: 1, flipWinding: true },
+      { nAxis: 0, nSign: -1, uAxis: 2, vAxis: 1, flipWinding: false },
+      { nAxis: 1, nSign: 1, uAxis: 0, vAxis: 2, flipWinding: true },
+      { nAxis: 1, nSign: -1, uAxis: 0, vAxis: 2, flipWinding: false },
+      { nAxis: 2, nSign: 1, uAxis: 0, vAxis: 1, flipWinding: false },
+      { nAxis: 2, nSign: -1, uAxis: 0, vAxis: 1, flipWinding: true }
+    ];
+
+    for (let bi = 0; bi < solidBoxes.length; bi++) {
+      const rec = solidBoxes[bi];
+      const meta = rec.meta;
+      if (!meta) continue;
+
+      const cx = (meta.minX + meta.maxX) * 0.5;
+      const cy = (meta.minY + meta.maxY) * 0.5;
+      const cz = (meta.minZ + meta.maxZ) * 0.5;
+      const spanY = Math.max(0.15, meta.maxY - meta.minY);
+
+      const posOut: number[] = [];
+      const normOut: number[] = [];
+      const uvOut: number[] = [];
+      const colOut: number[] = [];
+      const edgeOut: number[] = [];
+      const idxOut: number[] = [];
+
+      for (let fi = 0; fi < FACE_SPECS.length; fi++) {
+        const f = FACE_SPECS[fi];
+        const pPlane = f.nSign > 0 ? rec.max[f.nAxis] : rec.min[f.nAxis];
+        const u0 = rec.min[f.uAxis];
+        const u1 = rec.max[f.uAxis];
+        const v0 = rec.min[f.vAxis];
+        const v1 = rec.max[f.vAxis];
+        if (u1 - u0 < 0.005 || v1 - v0 < 0.005) continue;
+
+        const covNegU = collectEdgeCoverage(bi, f.nAxis, pPlane, f.uAxis, -1, u0, f.vAxis, v0, v1);
+        const covPosU = collectEdgeCoverage(bi, f.nAxis, pPlane, f.uAxis, 1, u1, f.vAxis, v0, v1);
+        const covNegV = collectEdgeCoverage(bi, f.nAxis, pPlane, f.vAxis, -1, v0, f.uAxis, u0, u1);
+        const covPosV = collectEdgeCoverage(bi, f.nAxis, pPlane, f.vAxis, 1, v1, f.uAxis, u0, u1);
+
+        const uSplits = [u0, u1];
+        const vSplits = [v0, v1];
+        for (const s of covNegV) {
+          addUniqueSplit(uSplits, s[0], u0, u1);
+          addUniqueSplit(uSplits, s[1], u0, u1);
+        }
+        for (const s of covPosV) {
+          addUniqueSplit(uSplits, s[0], u0, u1);
+          addUniqueSplit(uSplits, s[1], u0, u1);
+        }
+        for (const s of covNegU) {
+          addUniqueSplit(vSplits, s[0], v0, v1);
+          addUniqueSplit(vSplits, s[1], v0, v1);
+        }
+        for (const s of covPosU) {
+          addUniqueSplit(vSplits, s[0], v0, v1);
+          addUniqueSplit(vSplits, s[1], v0, v1);
+        }
+        uSplits.sort((a, b) => a - b);
+        vSplits.sort((a, b) => a - b);
+
+        const nx = f.nAxis === 0 ? f.nSign : 0;
+        const ny = f.nAxis === 1 ? f.nSign : 0;
+        const nz = f.nAxis === 2 ? f.nSign : 0;
+        const wp: [number, number, number] = [0, 0, 0];
+        wp[f.nAxis] = pPlane;
+
+        for (let iv = 0; iv < vSplits.length - 1; iv++) {
+          const sv0 = vSplits[iv];
+          const sv1 = vSplits[iv + 1];
+          const vMid = (sv0 + sv1) * 0.5;
+          const negUOpen = !isCoveredAt(covNegU, vMid);
+          const posUOpen = !isCoveredAt(covPosU, vMid);
+
+          for (let iu = 0; iu < uSplits.length - 1; iu++) {
+            const su0 = uSplits[iu];
+            const su1 = uSplits[iu + 1];
+            const uMid = (su0 + su1) * 0.5;
+            const negVOpen = !isCoveredAt(covNegV, uMid);
+            const posVOpen = !isCoveredAt(covPosV, uMid);
+
+            const baseV = posOut.length / 3;
+            const corners: ReadonlyArray<[number, number]> = [
+              [su0, sv0],
+              [su1, sv0],
+              [su1, sv1],
+              [su0, sv1]
+            ];
+
+            for (let ci = 0; ci < 4; ci++) {
+              const cu = corners[ci][0];
+              const cv = corners[ci][1];
+              wp[f.uAxis] = cu;
+              wp[f.vAxis] = cv;
+
+              posOut.push(wp[0] - cx, wp[1] - cy, wp[2] - cz);
+              normOut.push(nx, ny, nz);
+              uvOut.push(cu / TILE_WORLD_SCALE, cv / TILE_WORLD_SCALE);
+
+              const tY = THREE.MathUtils.clamp((wp[1] - meta.minY) / spanY, 0, 1);
+              const bShade = THREE.MathUtils.lerp(meta.aoBottom, 1.0, THREE.MathUtils.smoothstep(tY, 0.0, 0.35));
+              const tShade = THREE.MathUtils.lerp(1.0, meta.aoTop, THREE.MathUtils.smoothstep(tY, 0.72, 1.0));
+              const ao = bShade * tShade;
+              colOut.push(ao, ao, ao);
+
+              edgeOut.push(
+                negUOpen ? cu - u0 : CLOSED_EDGE,
+                posUOpen ? u1 - cu : CLOSED_EDGE,
+                negVOpen ? cv - v0 : CLOSED_EDGE,
+                posVOpen ? v1 - cv : CLOSED_EDGE
+              );
+            }
+
+            if (f.flipWinding) {
+              idxOut.push(baseV, baseV + 3, baseV + 2, baseV, baseV + 2, baseV + 1);
+            } else {
+              idxOut.push(baseV, baseV + 1, baseV + 2, baseV, baseV + 2, baseV + 3);
+            }
+          }
+        }
+      }
+
+      const newGeo = new THREE.BufferGeometry();
+      newGeo.setAttribute('position', new THREE.Float32BufferAttribute(posOut, 3));
+      newGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normOut, 3));
+      newGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvOut, 2));
+      newGeo.setAttribute('color', new THREE.Float32BufferAttribute(colOut, 3));
+      newGeo.setAttribute('aEdgeDist', new THREE.Float32BufferAttribute(edgeOut, 4));
+      newGeo.setIndex(idxOut);
+      newGeo.computeBoundingBox();
+      newGeo.computeBoundingSphere();
+
+      rec.mesh.geometry = newGeo;
+      this.disposables.push(newGeo);
+    }
+
     const SECTOR_SIZE = 56.0;
     const buckets = new Map<string, MergeCandidate[]>();
     for (const c of candidates) {
@@ -3382,6 +3643,7 @@ export class PoolLevelBuilder {
       let totalIndices = 0;
       let needsColor = false;
       let needsUv = false;
+      let needsEdgeDist = false;
 
       for (const item of list) {
         const g = item.mesh.geometry;
@@ -3390,12 +3652,14 @@ export class PoolLevelBuilder {
         totalIndices += g.index ? g.index.count : vCount;
         if (g.attributes.color) needsColor = true;
         if (g.attributes.uv) needsUv = true;
+        if (g.attributes.aEdgeDist) needsEdgeDist = true;
       }
 
       const posArr = new Float32Array(totalVerts * 3);
       const normArr = new Float32Array(totalVerts * 3);
       const uvArr = needsUv ? new Float32Array(totalVerts * 2) : null;
       const colArr = needsColor ? new Float32Array(totalVerts * 3) : null;
+      const edgeDistArr = needsEdgeDist ? new Float32Array(totalVerts * 4) : null;
       const idxArr = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
 
       let vOffset = 0;
@@ -3412,6 +3676,7 @@ export class PoolLevelBuilder {
         const srcNorm = g.attributes.normal;
         const srcUv = g.attributes.uv;
         const srcCol = g.attributes.color;
+        const srcEdge = g.attributes.aEdgeDist;
         const vCount = srcPos.count;
 
         const mw = m.matrixWorld;
@@ -3443,6 +3708,21 @@ export class PoolLevelBuilder {
             colArr[pBase + 1] = srcCol ? srcCol.getY(i) : 0.96;
             colArr[pBase + 2] = srcCol ? srcCol.getZ(i) : 0.96;
           }
+
+          if (edgeDistArr) {
+            const eBase = (vOffset + i) * 4;
+            if (srcEdge) {
+              edgeDistArr[eBase] = srcEdge.getX(i);
+              edgeDistArr[eBase + 1] = srcEdge.getY(i);
+              edgeDistArr[eBase + 2] = srcEdge.getZ(i);
+              edgeDistArr[eBase + 3] = srcEdge.getW(i);
+            } else {
+              edgeDistArr[eBase] = CLOSED_EDGE;
+              edgeDistArr[eBase + 1] = CLOSED_EDGE;
+              edgeDistArr[eBase + 2] = CLOSED_EDGE;
+              edgeDistArr[eBase + 3] = CLOSED_EDGE;
+            }
+          }
         }
 
         if (g.index) {
@@ -3468,6 +3748,7 @@ export class PoolLevelBuilder {
       mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
       if (uvArr) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
       if (colArr) mergedGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+      if (edgeDistArr) mergedGeo.setAttribute('aEdgeDist', new THREE.BufferAttribute(edgeDistArr, 4));
       mergedGeo.setIndex(new THREE.BufferAttribute(idxArr, 1));
       mergedGeo.computeBoundingSphere();
       mergedGeo.computeBoundingBox();

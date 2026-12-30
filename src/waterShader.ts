@@ -73,6 +73,20 @@ export function inferAgitationLevel(style: WaterVisualStyle): WaterAgitationLeve
   return 3;
 }
 
+function sampleGrid(data: ArrayLike<number>, size: number, u: number, v: number, stride = 1, channel = 0) {
+  const x = THREE.MathUtils.clamp(u * size - .5, 0, size - 1);
+  const z = THREE.MathUtils.clamp(v * size - .5, 0, size - 1);
+  const ix = Math.min(Math.floor(x), size - 2);
+  const iz = Math.min(Math.floor(z), size - 2);
+  const a = (iz * size + ix) * stride + channel;
+  const b = a + size * stride;
+  return THREE.MathUtils.lerp(
+    THREE.MathUtils.lerp(data[a], data[a + stride], x - ix),
+    THREE.MathUtils.lerp(data[b], data[b + stride], x - ix),
+    z - iz
+  );
+}
+
 class WaveField2D {
   readonly size = 160;
   readonly worldSpan = 26.0;
@@ -86,6 +100,8 @@ class WaveField2D {
   centerX = 0;
   centerZ = 0;
   private simAccum = 0;
+  private active = false;
+  private shifted = false;
 
   constructor() {
     const n = this.size * this.size;
@@ -119,6 +135,8 @@ class WaveField2D {
   }
 
   reset(x: number, z: number): void {
+    this.simAccum = 0;
+    this.active = this.shifted = false;
     this.curr.fill(0);
     this.prev.fill(0);
     this.next.fill(0);
@@ -127,11 +145,24 @@ class WaveField2D {
     this.uploadTexture();
   }
 
+  heightAt(x: number, z: number) {
+    const u = (x - this.centerX) / this.worldSpan + .5;
+    const v = (z - this.centerZ) / this.worldSpan + .5;
+    const fade = THREE.MathUtils.smoothstep(Math.min(u, 1 - u), .02, .14)
+      * THREE.MathUtils.smoothstep(Math.min(v, 1 - v), .02, .14);
+    return sampleGrid(this.curr, this.size, u, v) * .085 * fade;
+  }
+
   recenter(targetX: number, targetZ: number): void {
     const cellSize = this.worldSpan / this.size;
     const shiftX = Math.round((targetX - this.centerX) / cellSize);
     const shiftZ = Math.round((targetZ - this.centerZ) / cellSize);
     if (shiftX === 0 && shiftZ === 0) return;
+    if (!this.active) {
+      this.centerX = targetX;
+      this.centerZ = targetZ;
+      return;
+    }
 
     const S = this.size;
     const shiftBuf = (src: Float32Array): Float32Array => {
@@ -152,6 +183,7 @@ class WaveField2D {
 
     this.curr = shiftBuf(this.curr);
     this.prev = shiftBuf(this.prev);
+    this.shifted = true;
     this.centerX += shiftX * cellSize;
     this.centerZ += shiftZ * cellSize;
   }
@@ -177,6 +209,8 @@ class WaveField2D {
         const w = Math.exp(-dist2 / (radCells * radCells * 0.85));
         if (w > 0.004) {
           const idx = z * S + x;
+          this.active = true;
+          this.shifted = true;
           this.curr[idx] = Math.max(-1.8, Math.min(1.8, this.curr[idx] - strength * w * 0.68));
         }
       }
@@ -184,6 +218,7 @@ class WaveField2D {
   }
 
   step(dt: number): void {
+    if (!this.active) return;
     const fixedDt = 1 / 60;
     this.simAccum = Math.min(this.simAccum + dt, 0.05);
     const S = this.size;
@@ -224,8 +259,9 @@ class WaveField2D {
       this.next = tmp;
     }
 
-    if (stepped) {
+    if (stepped || this.shifted) {
       this.uploadTexture();
+      this.shifted = false;
     }
   }
 
@@ -259,7 +295,10 @@ class WaveField2D {
   }
 }
 
-function createRadialWaterGeometry(segments = 288): THREE.BufferGeometry {
+const WATER_SEGMENTS = 288;
+
+function createRadialWaterGeometry(): THREE.BufferGeometry {
+  const segments = WATER_SEGMENTS;
   const geo = new THREE.PlaneGeometry(1, 1, segments, segments);
   geo.rotateX(-Math.PI / 2);
 
@@ -270,8 +309,9 @@ function createRadialWaterGeometry(segments = 288): THREE.BufferGeometry {
     const ax = Math.abs(u);
     const az = Math.abs(v);
 
-    const wu = Math.sign(u) * (0.20 * ax + 0.80 * ax * ax) * 0.5;
-    const wv = Math.sign(v) * (0.20 * az + 0.80 * az * az) * 0.5;
+    // Concentrate vertices at the lens, where a coarse grid makes the contact line jump.
+    const wu = u * (0.035 + ax * (0.46 + 0.505 * ax)) * 0.5;
+    const wv = v * (0.035 + az * (0.46 + 0.505 * az)) * 0.5;
     pos.setX(i, wu);
     pos.setZ(i, wv);
   }
@@ -403,6 +443,9 @@ WaveEval evaluateWaveSpectrumFiltered(
 `;
 
 const WATER_VERTEX_SHADER = `
+#ifdef CONTACT_PASS
+uniform vec3 uContactGrid;
+#endif
 uniform float uTime;
 uniform float uWaveAmp;
 uniform float uChoppiness;
@@ -462,11 +505,114 @@ void main() {
   );
 
   vWorldPos = displacedWp.xyz;
+  #ifdef CONTACT_PASS
+  gl_Position = vec4((displacedWp.xz - uContactGrid.xy) * (2.0 * uContactGrid.z), 0., 1.);
+  #else
   vec4 clipPos = projectionMatrix * viewMatrix * displacedWp;
   vScreenClip = clipPos;
   gl_Position = clipPos;
+  #endif
 }
 `;
+
+// Rasterize the same displaced triangles from above. Each channel retains the
+// highest water reached, draining at a different speed in metres per second.
+const CONTACT_FRAGMENT_SHADER = `
+uniform sampler2D uPreviousContact;
+uniform vec2 uGridShift;
+uniform float uDrainTime;
+varying vec3 vWorldPos;
+void main() {
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uPreviousContact, 0)) + uGridShift;
+  vec4 levels = vec4(vWorldPos.y);
+  if (all(lessThan(abs(uv - .5), vec2(.5)))) {
+    vec3 old = texture2D(uPreviousContact, uv).gba;
+    levels.gba = max(levels.gba, old - uDrainTime * vec3(.145, .048, .014));
+  }
+  gl_FragColor = levels;
+}
+`;
+
+export interface WaterContact {
+  uContactMap: THREE.Uniform<THREE.Texture | null>;
+  uContactGrid: THREE.Uniform<THREE.Vector3>;
+  uWetMirror: THREE.IUniform<THREE.Texture | null>;
+  uWetProjection: THREE.IUniform<THREE.Matrix4>;
+  uWetDetail: THREE.IUniform<number>;
+}
+
+function createContactHistory(water: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>) {
+  const size = 256, span = 16, texel = span / size;
+  const target = () => new THREE.WebGLRenderTarget(size, size, {
+    type: THREE.HalfFloatType, depthBuffer: false
+  });
+  let read = target(), write = target();
+  const grid = new THREE.Vector3();
+  const contact: WaterContact = {
+    uContactMap: new THREE.Uniform<THREE.Texture | null>(null), uContactGrid: new THREE.Uniform(grid),
+    uWetMirror: { value: null }, uWetProjection: water.material.uniforms.uReflectionMatrix,
+    uWetDetail: { value: 0 }
+  };
+  const shift = new THREE.Vector2();
+  const uniforms = {
+    ...water.material.uniforms,
+    uContactGrid: contact.uContactGrid,
+    uGridShift: { value: shift },
+    uPreviousContact: { value: read.texture },
+    uDrainTime: { value: 0 }
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms, defines: { CONTACT_PASS: 1 }, vertexShader: WATER_VERTEX_SHADER,
+    fragmentShader: CONTACT_FRAGMENT_SHADER, side: THREE.DoubleSide, depthTest: false, depthWrite: false
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', water.geometry.getAttribute('position'));
+  const indices = water.geometry.index!.array;
+  const subset: number[] = [];
+  const mid = WATER_SEGMENTS / 2;
+  // The inner 80 cells cover ±15 m even on the smallest pool.
+  for (let row = mid - 40; row < mid + 40; row++) {
+    const start = (row * WATER_SEGMENTS + mid - 40) * 6;
+    subset.push(...indices.subarray(start, start + 80 * 6));
+  }
+  geometry.setIndex(subset);
+  const patch = new THREE.Mesh(geometry, material);
+  patch.frustumCulled = false;
+  let lastTime = -1;
+  return {
+    contact,
+    reset() {
+      lastTime = -1;
+      grid.z = 0;
+      contact.uContactMap.value = null;
+      contact.uWetMirror.value = null;
+      contact.uWetDetail.value = 0;
+    },
+    update(renderer: THREE.WebGLRenderer, camera: THREE.Camera, time: number) {
+      const x = Math.round(camera.position.x / texel) * texel;
+      const z = Math.round(camera.position.z / texel) * texel;
+      const dt = time - lastTime;
+      if (lastTime < 0 || dt < 0 || dt > 1) shift.set(2, 2);
+      else shift.set((x - grid.x) / span, (z - grid.y) / span);
+      grid.set(x, z, 1 / span);
+      uniforms.uDrainTime.value = dt;
+      uniforms.uPreviousContact.value = read.texture;
+      patch.position.copy(water.position);
+      patch.scale.copy(water.scale);
+      renderer.setRenderTarget(write);
+      renderer.render(patch, camera);
+      [read, write] = [write, read];
+      contact.uContactMap.value = read.texture;
+      lastTime = time;
+    },
+    dispose() {
+      read.dispose();
+      write.dispose();
+      geometry.dispose();
+      material.dispose();
+    }
+  };
+}
 
 const WATER_FRAGMENT_SHADER = `
 precision highp float;
@@ -480,6 +626,7 @@ uniform float uFogDensity;
 uniform vec3 uCameraPos;
 uniform mat4 uReflectionMatrix;
 uniform vec2 uReflTexelSize;
+uniform vec2 uProjectionScale;
 
 uniform vec2 uSimCenter;
 uniform float uSimSpan;
@@ -613,7 +760,7 @@ void main() {
   }
 
   vec3 N = normalize(vec3(-totalSlope.x, 1.0, -totalSlope.y));
-  bool fromBelow = !gl_FrontFacing || (uCameraPos.y < uWaterLevel - 0.025);
+  bool fromBelow = !gl_FrontFacing;
 
   vec2 screenUV = (vScreenClip.xy / vScreenClip.w) * 0.5 + 0.5;
 
@@ -625,13 +772,27 @@ void main() {
 
     vec2 refrUV = clamp(screenUV + N.xz * (0.055 + uAgitationLevel * 0.015), vec2(0.002), vec2(0.998));
     vec3 aboveColor = texture2D(tRefraction, refrUV).rgb;
-    // Total internal reflection reflects deep turquoise/emerald water volume (never black/milky void!)
-    vec3 tirColor = uDeepColor * 1.45 + uShallowColor * 0.52 * pow(1.0 - cosTheta, 2.0);
+    // Trace the underside into the existing scene capture. Reproject once
+    // at the sampled depth to keep nearby wall reflections attached.
+    vec3 origin = (viewMatrix * vec4(vWorldPos, 1.)).xyz;
+    vec3 ray = mat3(viewMatrix) * reflect(-V, Ndown);
+    vec3 hit = origin + ray * 3.;
+    vec2 uv = .5 + .5 * uProjectionScale * hit.xy / max(.01, -hit.z);
+    float depth = linearizeDepth(texture2D(tDepth, clamp(uv, .001, .999)).r);
+    float travel = clamp((depth + origin.z) / max(.02, -ray.z), .04, 18.);
+    hit = origin + ray * travel;
+    uv = .5 + .5 * uProjectionScale * hit.xy / max(.01, -hit.z);
+    float inside = 1. - smoothstep(.38, .5, max(abs(uv.x - .5), abs(uv.y - .5)));
+    float confidence = inside * smoothstep(.02, .32, -ray.z) * smoothstep(.0, .13, travel);
+    vec3 reflected = texture2D(tRefraction, clamp(uv, .001, .999)).rgb;
+    vec3 volume = uDeepColor * 1.3 + uShallowColor * .115;
+    vec3 attenuation = exp(-uAbsorption * (.12 + .32 * travel));
+    vec3 tirColor = mix(volume, min(reflected, vec3(1.6)), attenuation * confidence);
     vec3 col = mix(tirColor, aboveColor * vec3(0.86, 0.99, 1.03) * 1.16, snellWindow);
 
     // Pure optical Snell rim dispersion (cyan/aqua, zero white foam!)
     float rim = smoothstep(0.52, 0.66, cosTheta) * (1.0 - smoothstep(0.66, 0.82, cosTheta));
-    col += uShallowColor * 1.85 * rim;
+    col += uShallowColor * .22 * rim;
 
     float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * viewDist * viewDist);
     col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
@@ -649,10 +810,15 @@ void main() {
   float rawSceneDepth = texture2D(tDepth, clamp(screenUV, 0.001, 0.999)).r;
   float sceneLinearDepth = linearizeDepth(rawSceneDepth);
   float rayWaterDist = max(0.0, sceneLinearDepth - waterLinearDepth);
+  // Surface tension turns the last millimetres toward the wall. Fade the
+  // curvature with distance to keep subpixel contact edges stable.
+  float contact = (1. - smoothstep(.0, .018, rayWaterDist * viewDist / max(.01, waterLinearDepth)))
+                * (1. - smoothstep(1.2, 5., viewDist));
+  N = normalize(N + vec3(V.x, .12, V.z) * (.31 * contact * contact));
 
   float edgeFade = smoothstep(0.0, 0.055, screenUV.x) * (1.0 - smoothstep(0.945, 1.0, screenUV.x))
                  * smoothstep(0.0, 0.055, screenUV.y) * (1.0 - smoothstep(0.945, 1.0, screenUV.y));
-  float shallowDamp = clamp(rayWaterDist * 1.65, 0.0, 1.0);
+  float shallowDamp = clamp(rayWaterDist * 1.65, 0.0, 1.0) * (1. - contact);
   float distortScale = (0.068 + uChoppiness * 0.038) / (1.0 + viewDist * 0.018);
   vec2 distort = N.xz * distortScale * shallowDamp * edgeFade;
   vec2 refrUV = clamp(screenUV + distort, vec2(0.002), vec2(0.998));
@@ -788,6 +954,7 @@ export interface WavePhysicsSample {
 }
 
 export interface DarkWaterSystem {
+  contact: WaterContact;
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   applyStyle: (
@@ -896,6 +1063,7 @@ export function createDarkWaterSystem(
     uCameraPos: { value: new THREE.Vector3() },
     uReflectionMatrix: { value: reflectionMatrix },
     uReflTexelSize: { value: new THREE.Vector2(1 / initSizes.reflW, 1 / initSizes.reflH) },
+    uProjectionScale: { value: new THREE.Vector2() },
     uSimCenter: { value: new THREE.Vector2(0, 0) },
     uSimSpan: { value: waveSim.worldSpan },
     uFlashlightPos: { value: new THREE.Vector3() },
@@ -935,8 +1103,9 @@ export function createDarkWaterSystem(
     depthWrite: true
   });
 
-  const geometry = createRadialWaterGeometry(288);
+  const geometry = createRadialWaterGeometry();
   const mesh = new THREE.Mesh(geometry, material);
+  const history = createContactHistory(mesh);
   mesh.position.set(0, WATER_LEVEL, 0);
   mesh.scale.set(680, 1, 680);
   mesh.renderOrder = 2;
@@ -979,26 +1148,35 @@ export function createDarkWaterSystem(
     uniforms.uAgitationLevel.value = activeLevel;
   };
 
-  const sampleDepthAtten = (x: number, z: number): number => {
-    if (currentDepthDamping < 0.01 || !activeFieldData?.depthGrid || !activeFieldData.gridRes) {
-      return 1.0;
-    }
-    const N = activeFieldData.gridRes;
-    const u = THREE.MathUtils.clamp((x - activeFieldData.centerX) / activeFieldData.sizeX + 0.5, 0, 0.999);
-    const v = THREE.MathUtils.clamp((z - activeFieldData.centerZ) / activeFieldData.sizeZ + 0.5, 0, 0.999);
-    const ix = Math.floor(u * N);
-    const iz = Math.floor(v * N);
-    const normD = activeFieldData.depthGrid[iz * N + ix];
-    const t = THREE.MathUtils.smoothstep(normD, 0.04, 0.24);
-    const damped = THREE.MathUtils.lerp(0.42, 1.0, t);
-    return THREE.MathUtils.lerp(1.0, damped, currentDepthDamping);
-  };
-
   const evalPhysicsInternal = (x: number, z: number, elapsedTime: number): WavePhysicsSample => {
-    const px = x - currentFlowVx * elapsedTime * 0.48;
-    const pz = z - currentFlowVz * elapsedTime * 0.48;
+    let wall = 0, depthAtten = 1;
+    if (activeFieldData?.gridRes && activeFieldData.gridRes > 1) {
+      const field = activeFieldData;
+      const size = activeFieldData.gridRes;
+      const u = THREE.MathUtils.clamp((x - field.centerX) / field.sizeX + .5, .002, .998);
+      const v = THREE.MathUtils.clamp((z - field.centerZ) / field.sizeZ + .5, .002, .998);
+      const data = field.texture.image.data as Uint8Array;
+      const presence = sampleGrid(data, size, u, v, 4, 0) / 255;
+      const depth = sampleGrid(data, size, u, v, 4, 3) / 255;
+      wall = THREE.MathUtils.smoothstep(presence, .05, .45) * (1 - THREE.MathUtils.smoothstep(presence, .55, .98));
+      depthAtten -= currentDepthDamping * .58 * (1 - THREE.MathUtils.smoothstep(depth, .04, .24));
+    }
+    const effAmp = currentWaveAmp * depthAtten * (1 + wall * (.28 + currentTurbulence * .42));
     const tt = elapsedTime * currentWaveSpeed;
-    const effAmp = currentWaveAmp * sampleDepthAtten(x, z);
+    let px = x - currentFlowVx * elapsedTime * .48;
+    let pz = z - currentFlowVz * elapsedTime * .48;
+    // One inverse displacement iteration recovers the wave coordinates under the lens.
+    let invX = 0, invZ = 0;
+    for (let i = 0; i < POOL_SPLASH_TRAINS.length; i++) {
+      const [dx, dz, k, omega, weight] = POOL_SPLASH_TRAINS[i];
+      const a = weight * effAmp;
+      const displacement = a * currentChop * .48 / Math.max(k * a * 6, 1)
+        * Math.cos((px * dx + pz * dz) * k + tt * omega + i * 1.67);
+      invX += dx * displacement;
+      invZ += dz * displacement;
+    }
+    px += invX;
+    pz += invZ;
 
     let h = 0;
     let vx = currentFlowVx;
@@ -1010,7 +1188,7 @@ export function createDarkWaterSystem(
       const [dx, dz, k, omega, wgt] = POOL_SPLASH_TRAINS[i];
       const a = wgt * effAmp;
       const phase = (px * dx + pz * dz) * k + tt * omega + i * 1.67;
-      const s = sinFast(phase);
+      const s = Math.sin(phase);
       const c = Math.cos(phase);
       h += a * (s + currentChop * 0.22 * (s * s - 0.5));
       const dhPhase = a * k * (c + currentChop * 0.44 * s * c);
@@ -1021,7 +1199,19 @@ export function createDarkWaterSystem(
       vz -= dz * orbitalSpeed;
     }
 
-    const standAmp = effAmp * 0.14 * (0.3 + 0.7 * currentTurbulence);
+    const rx1 = px - 4.2 - 18 * Math.round((px - 4.2) / 18);
+    const rz1 = pz + 3.5 - 18 * Math.round((pz + 3.5) / 18);
+    const rx2 = px + 6.5 - 22 * Math.round((px + 6.5) / 22);
+    const rz2 = pz - 5.8 - 22 * Math.round((pz - 5.8) / 22);
+    const r1 = Math.hypot(rx1, rz1) + .08, r2 = Math.hypot(rx2, rz2) + .08;
+    const phase1 = r1 * 2.55 - tt * 3.85, phase2 = r2 * 2.15 - tt * 3.42 + 2.1;
+    const radial = effAmp * (.25 + .75 * currentTurbulence);
+    const amp1 = radial * .18 * Math.exp(-r1 * .24), amp2 = radial * .16 * Math.exp(-r2 * .20);
+    h += amp1 * Math.sin(phase1) + amp2 * Math.sin(phase2);
+    const grad1 = amp1 * 2.55 * Math.cos(phase1) / r1, grad2 = amp2 * 2.15 * Math.cos(phase2) / r2;
+    slopeX += rx1 * grad1 + rx2 * grad2;
+    slopeZ += rz1 * grad1 + rz2 * grad2;
+    const standAmp = effAmp * (.08 + wall * .26) * (0.3 + 0.7 * currentTurbulence);
     const sx = Math.sin(px * 1.48 - tt * 2.65);
     const cx = Math.cos(px * 1.48 - tt * 2.65);
     const sz = Math.sin(pz * 1.42 + tt * 2.48);
@@ -1031,7 +1221,7 @@ export function createDarkWaterSystem(
     slopeZ -= 1.42 * sx * sz * standAmp;
 
     return {
-      height: WATER_LEVEL + h,
+      height: WATER_LEVEL + h + waveSim.heightAt(x + invX, z + invZ),
       surgeVx: vx,
       surgeVz: vz,
       slopeX,
@@ -1040,13 +1230,10 @@ export function createDarkWaterSystem(
     };
   };
 
-  function sinFast(v: number): number {
-    return Math.sin(v);
-  }
-
   return {
     mesh,
     material,
+    contact: history.contact,
 
     applyStyle(style, fieldData, spawnX, spawnZ) {
       lastAppliedStyle = style;
@@ -1083,6 +1270,7 @@ export function createDarkWaterSystem(
       mesh.scale.set(Math.max(basePlaneSize[0], 560), 1, Math.max(basePlaneSize[1], 560));
 
       waveSim.reset(spawnX, spawnZ);
+      history.reset();
       uniforms.uSimCenter.value.set(waveSim.centerX, waveSim.centerZ);
     },
 
@@ -1126,7 +1314,7 @@ export function createDarkWaterSystem(
       flashlightNormIntensity
     ) {
       if (meshFollowCamera) {
-        const snap = 0.5;
+        const snap = 0.0625;
         mesh.position.set(
           Math.round(camera.position.x / snap) * snap,
           WATER_LEVEL,
@@ -1161,6 +1349,7 @@ export function createDarkWaterSystem(
       uniforms.uNear.value = camera.near;
       uniforms.uFar.value = camera.far;
       uniforms.uCameraPos.value.copy(camera.position);
+      uniforms.uProjectionScale.value.set(camera.projectionMatrix.elements[0], camera.projectionMatrix.elements[5]);
       uniforms.uSimCenter.value.set(waveSim.centerX, waveSim.centerZ);
       uniforms.uFlashlightPos.value.copy(flashlightPos);
       uniforms.uFlashlightDir.value.copy(flashlightDir);
@@ -1200,6 +1389,9 @@ export function createDarkWaterSystem(
       }
 
       renderer.clippingPlanes = [];
+      history.contact.uWetMirror.value = null;
+      history.contact.uWetDetail.value = 0;
+      history.update(renderer, camera, elapsedTime);
       renderer.setRenderTarget(refractionTarget);
       renderer.clear();
       renderer.render(scene, camera);
@@ -1209,7 +1401,7 @@ export function createDarkWaterSystem(
       }
       hiddenSkyMeshes.length = 0;
 
-      if (camera.position.y >= WATER_LEVEL - 0.30) {
+      if (camera.position.y >= WATER_LEVEL - Math.max(0.30, currentWaveAmp * 1.65)) {
         camera.updateMatrixWorld();
         camera.matrixWorld.extractBasis(camRight, camUp, camBack);
 
@@ -1244,6 +1436,8 @@ export function createDarkWaterSystem(
         renderer.setRenderTarget(reflectionTarget);
         renderer.clear();
         renderer.render(scene, reflectionCamera);
+        history.contact.uWetMirror.value = reflectionTarget.texture;
+        history.contact.uWetDetail.value = 1;
       }
 
       mesh.visible = true;
@@ -1263,6 +1457,7 @@ export function createDarkWaterSystem(
     dispose() {
       fallbackField.dispose();
       waveSim.dispose();
+      history.dispose();
       geometry.dispose();
       material.dispose();
       reflectionTarget.dispose();

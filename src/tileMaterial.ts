@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { LevelFieldData, WATER_LEVEL } from './types';
+import type { WaterContact } from './waterShader';
 
-export interface PoolSharedUniforms {
+export interface PoolSharedUniforms extends WaterContact {
   uPoolTime: { value: number };
   uWaterLevel: { value: number };
   uWetBandHeight: { value: number };
@@ -88,8 +89,8 @@ async function generatePorcelainTileMapsAsync(
   onProgress?: (t: number) => void
 ): Promise<PorcelainTextureBundle> {
   const tilePx = size / tilesPerSide;
-  const groutHalfPx = Math.max(2.0, tilePx * 0.026);
-  const bevelPx = Math.max(5.5, tilePx * 0.105);
+  const groutHalfPx = Math.max(1.8, tilePx * 0.021);
+  const bevelPx = Math.max(3.8, tilePx * 0.048);
 
   const albedoCanvas = document.createElement('canvas');
   albedoCanvas.width = size;
@@ -121,8 +122,8 @@ async function generatePorcelainTileMapsAsync(
   for (let ty = 0; ty < tilesPerSide; ty++) {
     for (let tx = 0; tx < tilesPerSide; tx++) {
       const idx = ty * tilesPerSide + tx;
-      tileTone[idx] = (hash2D(tx, ty, 19) - 0.5) * 6.0;
-      tileWarm[idx] = (hash2D(tx, ty, 41) - 0.5) * 3.2;
+      tileTone[idx] = (hash2D(tx, ty, 19) - 0.5) * 5.8;
+      tileWarm[idx] = (hash2D(tx, ty, 41) - 0.5) * 3.0;
       tileRough[idx] = (hash2D(tx, ty, 73) - 0.5) * 0.032;
       tileTiltX[idx] = (hash2D(tx, ty, 97) - 0.5) * 0.022;
       tileTiltY[idx] = (hash2D(tx, ty, 131) - 0.5) * 0.022;
@@ -140,6 +141,9 @@ async function generatePorcelainTileMapsAsync(
       }
     }
   }
+
+  const invArcDenom = 1.0 / (1.0 - Math.sqrt(0.05));
+  const sqrt005 = Math.sqrt(0.05);
 
   const rowChunk = 128;
   for (let yStart = 0; yStart < size; yStart += rowChunk) {
@@ -160,32 +164,35 @@ async function generatePorcelainTileMapsAsync(
         const pIdx = y * size + x;
         const rgbaIdx = pIdx * 4;
 
-        const edgeDist = Math.min(distX, distY);
         const nx = lx / tilePx - 0.5;
         const ny = ly / tilePx - 0.5;
 
-        const dxIn = Math.max(0, bevelPx - Math.max(0, distX - groutHalfPx));
-        const dyIn = Math.max(0, bevelPx - Math.max(0, distY - groutHalfPx));
-        const cornerDist = Math.hypot(dxIn, dyIn);
-        const tRaw = Math.max(0, Math.min(1, 1.0 - cornerDist / bevelPx));
-        const pillowProfile = tRaw * tRaw * (3.0 - 2.0 * tRaw);
+        const zoneW = groutHalfPx + bevelPx;
+        const dxIn = Math.max(0, zoneW - distX);
+        const dyIn = Math.max(0, zoneW - distY);
+        const rimDist = zoneW - Math.hypot(dxIn, dyIn);
 
-        const gRaw = Math.max(0, Math.min(1, (edgeDist - groutHalfPx) / 2.2));
+        const gRaw = Math.max(0, Math.min(1, (rimDist - groutHalfPx + 0.65) / 1.45));
         const groutBlend = gRaw * gRaw * (3.0 - 2.0 * gRaw);
 
-        const mortarTex = (hash2D(x, y, 509) - 0.5) * 9.0;
-        const groutCavity = 0.78 + 0.22 * Math.min(1, edgeDist / Math.max(1, groutHalfPx));
-        const gr = (groutRgb[0] + mortarTex) * groutCavity;
-        const gg = (groutRgb[1] + mortarTex) * groutCavity;
-        const gb = (groutRgb[2] + mortarTex) * groutCavity;
+        const uTile = Math.max(0, Math.min(1, (rimDist - groutHalfPx) / Math.max(1e-4, bevelPx)));
+        const ceramicArc = (Math.sqrt(0.05 + 0.95 * uTile * (2.0 - uTile)) - sqrt005) * invArcDenom;
 
-        const grooveAO = 0.91 + 0.09 * pillowProfile;
+        const mortarGrain = (hash2D(x, y, 509) - 0.5) * 14.0 + (hash2D(x >> 1, y >> 1, 701) - 0.5) * 8.0;
+        const groutU = Math.max(0, Math.min(1, rimDist / Math.max(1, groutHalfPx)));
+        const groutCavity = 0.74 + 0.24 * groutU;
+        const gr = Math.max(0, Math.min(255, (groutRgb[0] + mortarGrain) * groutCavity));
+        const gg = Math.max(0, Math.min(255, (groutRgb[1] + mortarGrain) * groutCavity));
+        const gb = Math.max(0, Math.min(255, (groutRgb[2] + mortarGrain) * groutCavity));
+
+        // Clean baked tile albedo (no oversized blurry dark bevel ring)
+        const edgeRimAO = 0.955 + 0.045 * ceramicArc;
         const tone = tileTone[tileIdx];
         const warm = tileWarm[tileIdx];
 
-        const tr = Math.max(0, Math.min(255, (tileBaseR[tileIdx] + tone + warm) * grooveAO));
-        const tg = Math.max(0, Math.min(255, (tileBaseG[tileIdx] + tone) * grooveAO));
-        const tb = Math.max(0, Math.min(255, (tileBaseB[tileIdx] + tone - warm * 0.45) * grooveAO));
+        const tr = Math.max(0, Math.min(255, (tileBaseR[tileIdx] + tone + warm) * edgeRimAO));
+        const tg = Math.max(0, Math.min(255, (tileBaseG[tileIdx] + tone) * edgeRimAO));
+        const tb = Math.max(0, Math.min(255, (tileBaseB[tileIdx] + tone - warm * 0.45) * edgeRimAO));
 
         aData[rgbaIdx] = Math.round(gr + (tr - gr) * groutBlend);
         aData[rgbaIdx + 1] = Math.round(gg + (tg - gg) * groutBlend);
@@ -194,23 +201,21 @@ async function generatePorcelainTileMapsAsync(
 
         const ph = tilePhase[tileIdx];
         const glazeWave =
-          Math.sin(nx * 5.2 + ph) * Math.cos(ny * 4.8 - ph * 0.7) * 0.011 * pillowProfile;
+          Math.sin(nx * 5.2 + ph) * Math.cos(ny * 4.8 - ph * 0.7) * 0.009 * ceramicArc;
 
-        const groutH = 0.06 + 0.07 * Math.sin(Math.min(1, edgeDist / Math.max(1, groutHalfPx)) * Math.PI * 0.5);
-        const centerDome = (1.0 - (nx * nx + ny * ny) * 0.48) * 0.038;
+        const groutH = 0.045 + 0.105 * groutU * groutU;
         const tileH =
-          0.28 +
-          0.60 * pillowProfile +
-          centerDome +
+          0.16 +
+          0.79 * ceramicArc +
           glazeWave +
           tileTiltX[tileIdx] * nx +
           tileTiltY[tileIdx] * ny;
         heights[pIdx] = Math.max(0, Math.min(1, groutH + (tileH - groutH) * groutBlend));
 
-        const groutR = 0.90;
-        const tileR = 0.11 + tileRough[tileIdx] + (1.0 - pillowProfile) * 0.065;
+        const groutR = 0.92;
+        const tileR = 0.16 + tileRough[tileIdx] + (1.0 - ceramicArc) * 0.045;
         const rByte = Math.round(
-          Math.max(18, Math.min(245, (groutR + (tileR - groutR) * groutBlend) * 255))
+          Math.max(18, Math.min(248, (groutR + (tileR - groutR) * groutBlend) * 255))
         );
         rData[rgbaIdx] = rByte;
         rData[rgbaIdx + 1] = rByte;
@@ -616,14 +621,21 @@ const poolLights = THREE.ShaderChunk.lights_fragment_begin.replace(
 const TRIPLANAR_PORCELAIN_GLSL = `
 uniform float uTilePitch;
 uniform float uTileScale;
+uniform float uTilesPerRepeat;
 uniform float uPomDepth;
 uniform float uGroutHalf;
 uniform float uBevel;
 uniform float uNormalBoost;
 uniform float uCausticGain;
+uniform vec3 uGroutColor;
 uniform float uPoolTime;
 uniform float uWaterLevel;
 uniform float uWetBandHeight;
+uniform sampler2D uContactMap;
+uniform vec3 uContactGrid;
+uniform sampler2D uWetMirror;
+uniform mat4 uWetProjection;
+uniform float uWetDetail;
 uniform float uCausticStrength;
 uniform float uWallBounceCaustic;
 uniform float uWaveSplashScale;
@@ -641,6 +653,7 @@ uniform vec2 uFieldSize;
 
 varying vec3 vPoolWorldPos;
 varying vec3 vPoolWorldNormal;
+varying vec4 vPoolEdgeDist;
 
 vec4 poolTileHash4(vec2 p) {
   vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
@@ -664,110 +677,356 @@ float poolValueNoise(vec2 p) {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// Infinite-resolution analytical 3D ceramic tile / glass-block heightfield in physical tile units (1.0 = 1 tile)
-float evalTileHeight2D(vec2 tc, float groutHalf, float bevelW, float isGlass) {
+float poolSmin(float a, float b, float k, out float outH) {
+  float h = clamp(0.5 + 0.5 * (b - a) / max(k, 1e-5), 0.0, 1.0);
+  outH = h;
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// Steep architectural ceramic edge wall + tight quarter-ellipse glazed shoulder (C1 smooth onto planar face)
+float evalCeramicArc(float u) {
+  const float S0 = 0.2236068; // sqrt(0.05)
+  const float INV_DEN = 1.288006; // 1 / (1 - sqrt(0.05))
+  return (sqrt(0.05 + 0.95 * u * (2.0 - u)) - S0) * INV_DEN;
+}
+
+float evalCeramicArcDeriv(float u) {
+  const float INV_DEN = 1.288006;
+  return (0.95 * (1.0 - u) / sqrt(0.05 + 0.95 * u * (2.0 - u))) * INV_DEN;
+}
+
+// 1D cross-section profile for orthogonal tile joints crossing an open 90-deg edge
+float evalTileHeight1D(float s, float groutHalf, float bevelW, float isGlass) {
+  float loc = fract(s);
+  float ed = min(loc, 1.0 - loc);
+  float gBlend = smoothstep(groutHalf * 0.72, groutHalf * 1.18, ed);
+  float uTile = clamp((ed - groutHalf) / max(bevelW, 1e-4), 0.0, 1.0);
+  float result = 0.0;
+  if (isGlass > 0.5) {
+    float pillow = uTile * uTile * (3.0 - 2.0 * uTile);
+    result = mix(0.05, 0.26 + 0.70 * pillow, gBlend);
+  } else {
+    float gU = clamp(ed / max(groutHalf, 1e-4), 0.0, 1.0);
+    float groutH = 0.045 + 0.105 * gU * gU;
+    float arc = evalCeramicArc(uTile);
+    float tileH = 0.16 + 0.80 * arc;
+    result = mix(groutH, tileH, gBlend);
+  }
+  return result;
+}
+
+// Fast pure-algebraic tile heightfield for POM raymarch & self-shadow loops (zero trig/exp, zero axis branching)
+float evalTileHeight2DCore(vec2 tc, vec2 edgeLift, float groutHalf, float bevelW, float isGlass) {
   vec2 cell = floor(tc);
   vec2 loc = tc - cell;
   vec4 rnd = poolTileHash4(cell);
 
   vec2 ed2 = min(loc, 1.0 - loc);
-  float edgeDist = min(ed2.x, ed2.y);
-
-  float gBlend = smoothstep(groutHalf * 0.68, groutHalf * 1.38, edgeDist);
-  vec2 dIn = max(vec2(0.0), vec2(bevelW) - max(vec2(0.0), ed2 - groutHalf));
-  float cDist = length(dIn);
-  float bRaw = clamp(1.0 - cDist / max(bevelW, 1e-4), 0.0, 1.0);
-  float pillow = bRaw * bRaw * (3.0 - 2.0 * bRaw);
-
-  vec2 centered = loc - 0.5;
-  if (isGlass > 0.5) {
-    float wave = sin(centered.x * 9.4 + rnd.w * 6.2831) * cos(centered.y * 9.4 - rnd.x * 6.2831) * 0.13;
-    float blockH = clamp(0.30 + 0.56 * pillow + wave * pillow, 0.14, 1.0);
-    return mix(0.05, blockH, gBlend);
+  if (edgeLift.x > 0.001 && ed2.x < groutHalf * 1.35) {
+    ed2.x = mix(ed2.x, groutHalf + bevelW, edgeLift.x);
+  }
+  if (edgeLift.y > 0.001 && ed2.y < groutHalf * 1.35) {
+    ed2.y = mix(ed2.y, groutHalf + bevelW, edgeLift.y);
   }
 
-  // Per-tile 3D seating offset, 2-axis micro-tilt, cushion bevel, and kiln-fired ceramic dome
-  float tilt = (rnd.x - 0.5) * 0.082 * centered.x + (rnd.y - 0.5) * 0.082 * centered.y;
-  float seat = (rnd.z - 0.5) * 0.052;
-  float dome = (0.25 - dot(centered, centered)) * 0.095;
-  float kilnWave = sin(centered.x * 5.6 + rnd.w * 6.2831) * cos(centered.y * 5.2 - rnd.z * 6.2831) * 0.014 * pillow;
-  float groutMeniscus = 0.035 + 0.085 * clamp(edgeDist / max(groutHalf, 1e-4), 0.0, 1.0);
-  float tileH = clamp(0.25 + 0.67 * pillow + dome + kilnWave + tilt + seat, 0.16, 1.0);
-  return mix(groutMeniscus, tileH, gBlend);
+  float zoneW = groutHalf + bevelW;
+  vec2 dIn = max(vec2(0.0), vec2(zoneW) - ed2);
+  float rimDist = zoneW - length(dIn);
+
+  float gBlend = smoothstep(groutHalf * 0.72, groutHalf * 1.18, rimDist);
+  float uTile = clamp((rimDist - groutHalf) / max(bevelW, 1e-4), 0.0, 1.0);
+
+  vec2 centered = loc - 0.5;
+  float result = 0.0;
+  if (isGlass > 0.5) {
+    float pillow = uTile * uTile * (3.0 - 2.0 * uTile);
+    float blockH = clamp(0.28 + 0.66 * pillow, 0.14, 1.0);
+    result = mix(0.05, blockH, gBlend);
+  } else {
+    float gU = clamp(rimDist / max(groutHalf, 1e-4), 0.0, 1.0);
+    float groutH = 0.045 + 0.105 * gU * gU;
+    float arc = evalCeramicArc(uTile);
+
+    float tilt = ((rnd.x - 0.5) * 0.050 * centered.x + (rnd.y - 0.5) * 0.050 * centered.y) * arc;
+    float seat = (rnd.z - 0.5) * 0.032 * arc;
+    float tileH = clamp(0.16 + 0.80 * arc + tilt + seat, 0.14, 1.0);
+    result = mix(groutH, tileH, gBlend);
+  }
+  return result;
 }
 
-float evalTriplanarTileHeight(
-  vec3 wp,
-  vec3 tw,
+float evalTileHeight2D(vec2 tc, float groutHalf, float bevelW, float isGlass) {
+  return evalTileHeight2DCore(tc, vec2(0.0), groutHalf, bevelW, isGlass);
+}
+
+int dominantTriAxis(vec3 tw) {
+  int a = -1;
+  if (tw.x > 0.78) a = 0;
+  else if (tw.y > 0.78) a = 1;
+  else if (tw.z > 0.78) a = 2;
+  return a;
+}
+
+int maxTriAxis(vec3 tw) {
+  int a = 2;
+  if (tw.x >= tw.y && tw.x >= tw.z) a = 0;
+  else if (tw.y >= tw.z) a = 1;
+  return a;
+}
+
+vec2 projectFaceUV(vec3 p, int axis) {
+  vec2 uv = p.xy;
+  if (axis == 0) uv = p.zy;
+  else if (axis == 1) uv = p.xz;
+  return uv;
+}
+
+struct PomMarchResult {
+  vec3 hitWp;
+  float hitDepth;      // 0..1 normalized below geometric plane
+  bool clipped;        // true only when ray exited an open box boundary into air
+  vec3 adjNormal;      // outward world normal of adjacent carved corner face
+  float adjBlend;      // 0 = pure current face, 1 = pure adjacent face, 0..1 = bullnose fillet
+  vec4 hitEdgeDist;    // remaining edge distances at hitWp
+};
+
+// Signed solid function (>0 solid, <0 empty carved groove/corner) strictly for the 2cm open-edge corner zone
+float evalCornerCarvedSolid(
+  vec2 tc,
+  float dCurr,
+  vec4 eDist,
+  float effPomDepth,
+  float cornerR,
   float tilePitch,
   float groutHalf,
   float bevelW,
-  float isGlass
+  float isGlass,
+  out float outAdjBlend,
+  out int outAdjEdgeId
 ) {
-  vec3 weights = tw;
-  if (tw.x > 0.78) weights = vec3(1, 0, 0);
-  if (tw.y > 0.78) weights = vec3(0, 1, 0);
-  if (tw.z > 0.78) weights = vec3(0, 0, 1);
+  outAdjBlend = 0.0;
+  outAdjEdgeId = -1;
 
-  float h = 0.0;
-  if (weights.x > 0.04) h += evalTileHeight2D(wp.zy * tilePitch, groutHalf, bevelW, isGlass) * weights.x;
-  if (weights.y > 0.04) h += evalTileHeight2D(wp.xz * tilePitch, groutHalf, bevelW, isGlass) * weights.y;
-  if (weights.z > 0.04) h += evalTileHeight2D(wp.xy * tilePitch, groutHalf, bevelW, isGlass) * weights.z;
-  return h;
+  float groutHalfM = groutHalf / max(tilePitch, 1e-4);
+  float eU = min(eDist.x, eDist.y);
+  float eV = min(eDist.z, eDist.w);
+  vec2 edgeLift = vec2(
+    1.0 - smoothstep(0.0, groutHalfM * 1.35, eU),
+    1.0 - smoothstep(0.0, groutHalfM * 1.35, eV)
+  );
+  float hCurr = evalTileHeight2DCore(tc, edgeLift, groutHalf, bevelW, isGlass);
+  float s = dCurr - (1.0 - hCurr) * effPomDepth;
+
+  float reach = effPomDepth + cornerR;
+  if (eU < reach) {
+    float hAdjU = evalTileHeight1D(tc.y, groutHalf, bevelW, isGlass);
+    float sAdjU = eU - (1.0 - hAdjU) * effPomDepth;
+    float hBlend = 1.0;
+    s = poolSmin(s, sAdjU, cornerR, hBlend);
+    float wAdj = 1.0 - hBlend;
+    if (wAdj > outAdjBlend) {
+      outAdjBlend = wAdj;
+      outAdjEdgeId = eDist.x <= eDist.y ? 0 : 1;
+    }
+  }
+
+  if (eV < reach) {
+    float hAdjV = evalTileHeight1D(tc.x, groutHalf, bevelW, isGlass);
+    float sAdjV = eV - (1.0 - hAdjV) * effPomDepth;
+    float hBlend = 1.0;
+    s = poolSmin(s, sAdjV, cornerR, hBlend);
+    float wAdj = 1.0 - hBlend;
+    if (wAdj > outAdjBlend) {
+      outAdjBlend = wAdj;
+      outAdjEdgeId = eDist.z <= eDist.w ? 2 : 3;
+    }
+  }
+
+  return s;
 }
 
-// World-Tangent-Plane Parallax Occlusion Mapping (works seamlessly across boxes, cylinders, arches & ramps!)
-vec3 marchTriplanarTilePOM(
+vec3 getAdjEdgeWorldNormal(int axis, int edgeId) {
+  vec3 n = vec3(0.0, 1.0, 0.0);
+  if (axis == 0) {
+    if (edgeId == 0) n = vec3(0.0, 0.0, -1.0);
+    else if (edgeId == 1) n = vec3(0.0, 0.0, 1.0);
+    else if (edgeId == 2) n = vec3(0.0, -1.0, 0.0);
+    else n = vec3(0.0, 1.0, 0.0);
+  } else if (axis == 1) {
+    if (edgeId == 0) n = vec3(-1.0, 0.0, 0.0);
+    else if (edgeId == 1) n = vec3(1.0, 0.0, 0.0);
+    else if (edgeId == 2) n = vec3(0.0, 0.0, -1.0);
+    else n = vec3(0.0, 0.0, 1.0);
+  } else {
+    if (edgeId == 0) n = vec3(-1.0, 0.0, 0.0);
+    else if (edgeId == 1) n = vec3(1.0, 0.0, 0.0);
+    else if (edgeId == 2) n = vec3(0.0, -1.0, 0.0);
+    else n = vec3(0.0, 1.0, 0.0);
+  }
+  return n;
+}
+
+// Fast-compiling 2D-hoisted 3D Silhouette & Corner-Carved POM with binary refinement
+PomMarchResult marchTriplanarTilePOM(
   vec3 wp,
   vec3 nFace,
   vec3 V,
   vec3 tw,
+  vec4 e0,
   float pomDepthMeters,
   float pomFade,
   float tilePitch,
   float groutHalf,
   float bevelW,
-  float isGlass,
-  out float outHitDepth
+  float isGlass
 ) {
-  outHitDepth = 0.0;
-  if (pomFade <= 0.015 || pomDepthMeters <= 0.0005) return wp;
+  PomMarchResult res;
+  res.hitWp = wp;
+  res.hitDepth = 0.0;
+  res.clipped = false;
+  res.adjNormal = nFace;
+  res.adjBlend = 0.0;
+  res.hitEdgeDist = e0;
 
-  float NdotV = clamp(dot(nFace, V), 0.17, 1.0);
-  vec3 fullOffset = -(V / NdotV - nFace) * (pomDepthMeters * pomFade);
+  float effPomDepth = pomDepthMeters * pomFade;
+  if (pomFade > 0.015 && effPomDepth > 0.0004) {
+    int axis = dominantTriAxis(tw);
+    int sampleAxis = axis >= 0 ? axis : maxTriAxis(tw);
+    vec3 D = -V;
+    float cosTheta = clamp(dot(nFace, V), 0.08, 1.0);
+    float cornerR = 0.0022 * pomFade;
 
-  float stepFloat = mix(13.0, 5.0, NdotV) * mix(1.0, 0.45, 1.0 - pomFade);
-  int numSteps = clamp(int(stepFloat), 4, 13);
-  float layerStep = 1.0 / float(numSteps);
+    vec2 tc0 = projectFaceUV(wp, sampleAxis) * tilePitch;
+    vec2 rayDUV = projectFaceUV(D, sampleAxis);
+    vec2 dTc = rayDUV * tilePitch;
+    vec4 edgeRates = vec4(rayDUV.x, -rayDUV.x, rayDUV.y, -rayDUV.y);
 
-  float currLayerDepth = 0.0;
-  float prevLayerDepth = 0.0;
-  float currSurfDepth = 1.0 - evalTriplanarTileHeight(wp, tw, tilePitch, groutHalf, bevelW, isGlass);
-  float prevSurfDepth = currSurfDepth;
+    float eMin0 = min(min(e0.x, e0.y), min(e0.z, e0.w));
+    bool hasOpenEdge = (axis >= 0) && (eMin0 < 8.5);
 
-  for (int i = 0; i < numSteps; i++) {
-    if (currLayerDepth >= currSurfDepth) break;
-    prevLayerDepth = currLayerDepth;
-    prevSurfDepth = currSurfDepth;
-    currLayerDepth += layerStep;
-    currSurfDepth = 1.0 - evalTriplanarTileHeight(wp + fullOffset * currLayerDepth, tw, tilePitch, groutHalf, bevelW, isGlass);
+    float tExit = 1e6;
+    if (hasOpenEdge) {
+      if (e0.x < 8.5 && edgeRates.x < -1e-5) tExit = min(tExit, max(0.0, e0.x / (-edgeRates.x)));
+      if (e0.y < 8.5 && edgeRates.y < -1e-5) tExit = min(tExit, max(0.0, e0.y / (-edgeRates.y)));
+      if (e0.z < 8.5 && edgeRates.z < -1e-5) tExit = min(tExit, max(0.0, e0.z / (-edgeRates.z)));
+      if (e0.w < 8.5 && edgeRates.w < -1e-5) tExit = min(tExit, max(0.0, e0.w / (-edgeRates.w)));
+    }
+
+    float tFaceMax = effPomDepth / max(cosTheta, 0.12);
+    bool checkCorner = hasOpenEdge && (eMin0 < effPomDepth + cornerR + 0.002 || tExit < tFaceMax * 1.12);
+
+    // Dynamic bounds prevent FXC loop unrolling -> fast shader compile & high GPU occupancy
+    float stepFloat = mix(14.0, 5.0, smoothstep(0.12, 0.85, cosTheta)) * mix(1.0, 0.50, 1.0 - pomFade);
+    int numSteps = clamp(int(stepFloat), 5, 14);
+    int binSteps = clamp(int(mix(4.0, 2.0, cosTheta)), 2, 4);
+
+    if (!checkCorner) {
+      // Lean 2D-hoisted interior path (~98% of close pixels): single vec2 MAD per step
+      float h0 = evalTileHeight2D(tc0, groutHalf, bevelW, isGlass);
+      if (h0 < 0.996) {
+        float dt = tFaceMax / float(numSteps);
+        float tPrev = 0.0;
+        float tCurr = 0.0;
+        bool hit = false;
+
+        for (int i = 1; i <= numSteps; i++) {
+          tCurr = float(i) * dt;
+          float hCurr = evalTileHeight2D(tc0 + dTc * tCurr, groutHalf, bevelW, isGlass);
+          if (tCurr * cosTheta >= (1.0 - hCurr) * effPomDepth) {
+            hit = true;
+            break;
+          }
+          tPrev = tCurr;
+        }
+
+        if (!hit) {
+          tCurr = tFaceMax;
+        } else {
+          float lo = tPrev;
+          float hi = tCurr;
+          for (int b = 0; b < binSteps; b++) {
+            float mid = 0.5 * (lo + hi);
+            float hMid = evalTileHeight2D(tc0 + dTc * mid, groutHalf, bevelW, isGlass);
+            if (mid * cosTheta >= (1.0 - hMid) * effPomDepth) hi = mid;
+            else lo = mid;
+          }
+          tCurr = hi;
+        }
+
+        res.hitWp = wp + D * tCurr;
+        res.hitDepth = clamp((tCurr * cosTheta) / max(effPomDepth, 1e-5), 0.0, 1.0);
+        res.hitEdgeDist = e0 + edgeRates * tCurr;
+      }
+    } else {
+      // Open-edge 3D corner CSG & silhouette-clipping path (~2% of close pixels)
+      float tMarchMax = min(tExit, effPomDepth * 4.8);
+      float adjB = 0.0;
+      int adjId = -1;
+      float s0 = evalCornerCarvedSolid(
+        tc0, 0.0, e0, effPomDepth, cornerR, tilePitch, groutHalf, bevelW, isGlass, adjB, adjId
+      );
+
+      if (s0 < 0.0) {
+        int cornerSteps = clamp(numSteps + 2, 6, 16);
+        float dt = tMarchMax / float(cornerSteps);
+        float tPrev = 0.0;
+        float tCurr = 0.0;
+        bool hit = false;
+
+        for (int i = 1; i <= cornerSteps; i++) {
+          tCurr = float(i) * dt;
+          float sCurr = evalCornerCarvedSolid(
+            tc0 + dTc * tCurr, tCurr * cosTheta, e0 + edgeRates * tCurr,
+            effPomDepth, cornerR, tilePitch, groutHalf, bevelW, isGlass, adjB, adjId
+          );
+          if (sCurr >= 0.0) {
+            hit = true;
+            break;
+          }
+          tPrev = tCurr;
+        }
+
+        if (!hit && tExit <= tMarchMax + 1e-5) {
+          res.clipped = true;
+        } else {
+          if (!hit) {
+            tCurr = tMarchMax;
+          } else {
+            float lo = tPrev;
+            float hi = tCurr;
+            int cornerBin = clamp(binSteps + 1, 3, 4);
+            for (int b = 0; b < cornerBin; b++) {
+              float mid = 0.5 * (lo + hi);
+              float sMid = evalCornerCarvedSolid(
+                tc0 + dTc * mid, mid * cosTheta, e0 + edgeRates * mid,
+                effPomDepth, cornerR, tilePitch, groutHalf, bevelW, isGlass, adjB, adjId
+              );
+              if (sMid >= 0.0) hi = mid;
+              else lo = mid;
+            }
+            tCurr = hi;
+          }
+
+          vec4 eHit = e0 + edgeRates * tCurr;
+          evalCornerCarvedSolid(
+            tc0 + dTc * tCurr, tCurr * cosTheta, eHit, effPomDepth, cornerR, tilePitch, groutHalf, bevelW, isGlass, adjB, adjId
+          );
+
+          res.hitWp = wp + D * tCurr;
+          res.hitDepth = clamp((tCurr * cosTheta) / max(effPomDepth, 1e-5), 0.0, 1.0);
+          res.hitEdgeDist = eHit;
+          if (adjId >= 0 && adjB > 0.01) {
+            res.adjBlend = clamp(adjB, 0.0, 1.0);
+            res.adjNormal = getAdjEdgeWorldNormal(axis, adjId);
+          }
+        }
+      }
+    }
   }
-
-  float afterDepth = currSurfDepth - currLayerDepth;
-  float beforeDepth = prevSurfDepth - prevLayerDepth;
-  float denom = afterDepth - beforeDepth;
-  float weight = abs(denom) > 1e-4 ? clamp(afterDepth / denom, 0.0, 1.0) : 0.5;
-  float refinedDepth = mix(currLayerDepth, prevLayerDepth, weight);
-
-  // Single secant refinement tap for razor-clean bevel silhouettes
-  float midSurf = 1.0 - evalTriplanarTileHeight(wp + fullOffset * refinedDepth, tw, tilePitch, groutHalf, bevelW, isGlass);
-  refinedDepth = clamp(mix(refinedDepth, midSurf, 0.42), 0.0, 1.0);
-
-  outHitDepth = refinedDepth;
-  return wp + fullOffset * refinedDepth;
+  return res;
 }
 
-// Physical 3D POM Self-Shadowing inside recessed mortar grooves and ceramic bevel shoulders
+// Physical 3D POM Self-Shadowing inside recessed mortar grooves and ceramic bevel shoulders (2D-hoisted)
 float computeTilePomSelfShadow(
   vec3 pomWp,
   vec3 nFace,
@@ -780,87 +1039,186 @@ float computeTilePomSelfShadow(
   float bevelW,
   float isGlass
 ) {
-  if (pomFade <= 0.02 || hitDepth <= 0.045) return 1.0;
-  vec3 L = normalize(uKeyLightDir);
-  float NdotL = dot(nFace, L);
-  if (NdotL <= 0.04) return 1.0;
+  float shadow = 1.0;
+  if (pomFade > 0.02 && hitDepth > 0.05) {
+    vec3 L = normalize(uKeyLightDir);
+    float NdotL = dot(nFace, L);
+    if (NdotL > 0.04) {
+      int sampleAxis = maxTriAxis(tw);
+      vec3 lightTang = (L / max(NdotL, 0.18) - nFace) * (pomDepthMeters * pomFade * hitDepth);
+      vec2 tc0 = projectFaceUV(pomWp, sampleAxis) * tilePitch;
+      vec2 dTcL = projectFaceUV(lightTang, sampleAxis) * tilePitch;
+      float h0 = 1.0 - hitDepth;
+      float occ = 0.0;
+      int shadowSteps = clamp(int(2.0 + pomFade * 2.1), 2, 4);
 
-  vec3 lightTang = (L / max(NdotL, 0.20) - nFace) * (pomDepthMeters * pomFade);
-  float h0 = 1.0 - hitDepth;
-  float occ = 0.0;
+      for (int i = 1; i <= shadowSteps; i++) {
+        float frac = float(i) / float(shadowSteps);
+        float rayH = h0 + hitDepth * frac;
+        float sampleH = evalTileHeight2D(tc0 + dTcL * frac, groutHalf, bevelW, isGlass);
+        occ = max(occ, (sampleH - rayH) * (1.26 - 0.34 * frac));
+      }
 
-  for (int i = 1; i <= 4; i++) {
-    float frac = float(i) * 0.25;
-    float rayH = h0 + hitDepth * frac;
-    float sampleH = evalTriplanarTileHeight(pomWp + lightTang * (hitDepth * frac), tw, tilePitch, groutHalf, bevelW, isGlass);
-    occ = max(occ, (sampleH - rayH) * (1.18 - 0.38 * frac));
+      float grazeFade = smoothstep(0.04, 0.22, NdotL);
+      shadow = 1.0 - clamp(occ * 3.10, 0.0, 0.72) * pomFade * grazeFade;
+    }
   }
-
-  float grazeFade = smoothstep(0.04, 0.24, NdotL);
-  return 1.0 - clamp(occ * 2.75, 0.0, 0.64) * pomFade * grazeFade;
+  return shadow;
 }
 
 struct AnalyticalTileDetail {
   vec3 worldNormal;
+  vec3 glazeNormal;    // distinct vitreous glaze topcoat normal with organic kiln-fired ripples
   float groutMask;     // 0.0 in recessed grout, 1.0 on glazed ceramic face
-  float bevelProfile;  // 0.0 at tile rim, 1.0 on tile plateau
-  float cavityAO;      // 3D mortar joint ambient cavity occlusion
+  float bevelProfile;  // 0.0 at steep ceramic wall, 1.0 on flat glazed plateau
+  float cavityAO;      // 3D mortar joint & 4-way corner ambient cavity occlusion
   float roughVar;      // per-tile roughness variation
   float toneVar;       // per-tile subtle porcelain tone variation
+  float mortarGrain;   // multi-scale mineral sand grain inside grout
   float filterWidth;   // screen-space derivative footprint for AA
+  vec2 tileCenterUv;   // uncontaminated tile-center UV for palette preservation up close
 };
 
+// Exact zero-tap analytical ceramic & mortar derivative evaluation (replaces 4x finite-difference height taps)
 void evalPlaneTileMetrics(
   vec2 tc,
+  vec4 eDist,
+  float tilePitch,
   float fw,
   float groutHalf,
   float bevelW,
   float isGlass,
+  bool isBoxFace,
   out vec2 outGrad,
+  out vec2 outGlazeGrad,
   out float outGroutMask,
   out float outBevel,
   out float outCavityAO,
   out float outRoughVar,
-  out float outToneVar
+  out float outToneVar,
+  out float outMortarGrain,
+  out vec2 outTileCenterUv
 ) {
   vec2 cell = floor(tc);
   vec2 loc = tc - cell;
   vec4 rnd = poolTileHash4(cell);
+  outTileCenterUv = (cell + 0.5) / max(uTilesPerRepeat, 1.0);
 
   vec2 ed2 = min(loc, 1.0 - loc);
-  float edgeDist = min(ed2.x, ed2.y);
+  vec2 edgeSign = mix(vec2(1.0), vec2(-1.0), step(vec2(0.5), loc));
+  vec2 liftMask = vec2(1.0);
+  if (isBoxFace) {
+    float groutHalfM = groutHalf / max(tilePitch, 1e-4);
+    float eU = min(eDist.x, eDist.y);
+    float eV = min(eDist.z, eDist.w);
+    if (eU < groutHalfM * 1.35 && ed2.x < groutHalf * 1.35) {
+      float liftU = 1.0 - smoothstep(0.0, groutHalfM * 1.35, eU);
+      ed2.x = mix(ed2.x, groutHalf + bevelW, liftU);
+      liftMask.x = 1.0 - liftU;
+    }
+    if (eV < groutHalfM * 1.35 && ed2.y < groutHalf * 1.35) {
+      float liftV = 1.0 - smoothstep(0.0, groutHalfM * 1.35, eV);
+      ed2.y = mix(ed2.y, groutHalf + bevelW, liftV);
+      liftMask.y = 1.0 - liftV;
+    }
+  }
 
-  // Derivative-filtered AA transitions so distant 1,000-story walls never shimmer or moire!
-  float aa = max(fw * 1.25, 0.0025);
-  outGroutMask = smoothstep(groutHalf - aa * 0.45, groutHalf + groutHalf * 0.42 + aa, edgeDist);
+  float zoneW = groutHalf + bevelW;
+  vec2 dIn = max(vec2(0.0), vec2(zoneW) - ed2);
+  float dInLen = length(dIn);
+  float rimDist = zoneW - dInLen;
 
-  vec2 dIn = max(vec2(0.0), vec2(bevelW) - max(vec2(0.0), ed2 - groutHalf));
-  float bRaw = clamp(1.0 - length(dIn) / max(bevelW, 1e-4), 0.0, 1.0);
-  outBevel = bRaw * bRaw * (3.0 - 2.0 * bRaw);
+  // Derivative-filtered AA transitions so distant 1,000-story walls never shimmer or moire
+  float aa = max(fw * 1.15, 0.0012);
+  outGroutMask = smoothstep(groutHalf - aa * 0.45, groutHalf + groutHalf * 0.24 + aa, rimDist);
 
-  float rawCavity = mix(0.68 + 0.14 * clamp(edgeDist / max(groutHalf, 1e-4), 0.0, 1.0), 0.93 + 0.07 * outBevel, outGroutMask);
+  float uTile = clamp((rimDist - groutHalf) / max(bevelW, 1e-4), 0.0, 1.0);
+  outBevel = evalCeramicArc(uTile);
+
+  // Deeper ambient occlusion inside recessed mortar trough & 4-tile '+' corner intersections
+  float groutDepthU = clamp(rimDist / max(groutHalf, 1e-4), 0.0, 1.0);
+  float crossPit = (1.0 - smoothstep(0.0, groutHalf * 2.4, ed2.x)) * (1.0 - smoothstep(0.0, groutHalf * 2.4, ed2.y));
+  float rawGroutAO = (0.50 + 0.24 * groutDepthU) * (1.0 - 0.16 * crossPit);
+  float rawTileAO = 0.89 + 0.11 * outBevel;
+  float rawCavity = mix(rawGroutAO, rawTileAO, outGroutMask);
+
   float distantBlend = clamp(fw * 2.2, 0.0, 1.0);
   outCavityAO = mix(rawCavity, 0.96, distantBlend);
-  outRoughVar = (rnd.x - 0.5) * 0.038 * (1.0 - distantBlend);
-  outToneVar = (rnd.y - 0.5) * 0.026 * (1.0 - distantBlend);
+  outRoughVar = (rnd.x - 0.5) * 0.036 * (1.0 - distantBlend);
+  outToneVar = (rnd.y - 0.5) * 0.036 * (1.0 - distantBlend);
+  outMortarGrain = 0.0;
 
-  float eps = clamp(fw * 0.70, 0.0032, 0.14);
-  float detailAtten = 1.0 / (1.0 + fw * fw * 24.0);
+  float detailAtten = 1.0 / (1.0 + fw * fw * 28.0);
+  outGlazeGrad = vec2(0.0);
+
   if (detailAtten > 0.02) {
-    float hR = evalTileHeight2D(tc + vec2(eps, 0.0), groutHalf, bevelW, isGlass);
-    float hL = evalTileHeight2D(tc - vec2(eps, 0.0), groutHalf, bevelW, isGlass);
-    float hU = evalTileHeight2D(tc + vec2(0.0, eps), groutHalf, bevelW, isGlass);
-    float hD = evalTileHeight2D(tc - vec2(0.0, eps), groutHalf, bevelW, isGlass);
+    vec2 gradRim = (dInLen > 1e-5) ? (dIn / dInLen) * edgeSign * liftMask : vec2(0.0);
+    vec2 centered = loc - 0.5;
+    vec2 baseGrad = vec2(0.0);
 
-    // Fine porous cement micro-grain strictly inside the recessed grout lines up close
-    float mortarGrain = 0.0;
-    if (fw < 0.025 && outGroutMask < 0.85) {
-      float gNx = poolValueNoise(tc * 92.0 + vec2(0.35, 0.0)) - poolValueNoise(tc * 92.0 - vec2(0.35, 0.0));
-      float gNy = poolValueNoise(tc * 92.0 + vec2(0.0, 0.35)) - poolValueNoise(tc * 92.0 - vec2(0.0, 0.35));
-      mortarGrain = (1.0 - outGroutMask) * (1.0 - smoothstep(0.008, 0.025, fw)) * 0.24;
-      outGrad = vec2((hR - hL) / (2.0 * eps), (hU - hD) / (2.0 * eps)) * detailAtten + vec2(gNx, gNy) * mortarGrain;
+    if (isGlass > 0.5) {
+      float dPillow = 6.0 * uTile * (1.0 - uTile) / max(bevelW, 1e-4);
+      float gDeriv = smoothstep(groutHalf * 0.72, groutHalf * 1.18, rimDist);
+      float dStep = (rimDist > groutHalf * 0.72 && rimDist < groutHalf * 1.18)
+        ? 0.23 / max(groutHalf * 0.46, 1e-4)
+        : 0.0;
+      float pillow = uTile * uTile * (3.0 - 2.0 * uTile);
+      vec2 waveG = vec2(
+        9.4 * cos(centered.x * 9.4 + rnd.w * 6.2831) * cos(centered.y * 9.4 - rnd.x * 6.2831),
+        -9.4 * sin(centered.x * 9.4 + rnd.w * 6.2831) * sin(centered.y * 9.4 - rnd.x * 6.2831)
+      ) * (0.13 * pillow * gDeriv);
+      baseGrad = (gradRim * (dStep + 0.62 * dPillow * gDeriv) + waveG) * detailAtten;
     } else {
-      outGrad = vec2((hR - hL) / (2.0 * eps), (hU - hD) / (2.0 * eps)) * detailAtten;
+      // Exact analytical derivative of grout meniscus + ceramic wall transition + quarter-ellipse shoulder + kiln wave
+      float dGrout = (rimDist < groutHalf) ? (0.21 * groutDepthU / max(groutHalf, 1e-4)) : 0.0;
+      float gLo = groutHalf * 0.72;
+      float gHi = groutHalf * 1.18;
+      float gT = clamp((rimDist - gLo) / max(gHi - gLo, 1e-4), 0.0, 1.0);
+      float gBlend = gT * gT * (3.0 - 2.0 * gT);
+      float dgBlend = (rimDist > gLo && rimDist < gHi) ? (6.0 * gT * (1.0 - gT) / max(gHi - gLo, 1e-4)) : 0.0;
+
+      float dArc = (uTile > 0.0 && uTile < 1.0) ? (evalCeramicArcDeriv(uTile) / max(bevelW, 1e-4)) : 0.0;
+      float dRimTotal = mix(dGrout, 0.79 * dArc, gBlend) + dgBlend * (0.16 + 0.79 * outBevel - (0.045 + 0.105 * groutDepthU * groutDepthU));
+
+      // Subtle tile micro-tilt + hand-fired kiln glaze wave derivative on plateau
+      vec2 tiltG = vec2((rnd.x - 0.5) * 0.054, (rnd.y - 0.5) * 0.054) * outBevel * gBlend;
+      vec2 waveG = vec2(
+        5.8 * cos(centered.x * 5.8 + rnd.w * 6.2831) * cos(centered.y * 5.4 - rnd.z * 6.2831),
+        -5.4 * sin(centered.x * 5.8 + rnd.w * 6.2831) * sin(centered.y * 5.4 - rnd.z * 6.2831)
+      ) * (0.011 * outBevel * gBlend);
+
+      baseGrad = (gradRim * dRimTotal + tiltG + waveG) * detailAtten;
+    }
+
+    // Smooth rational soft-knee slope compression -> crisp delicate ceramic edge highlight with zero glowing halo
+    float gLen = length(baseGrad);
+    baseGrad *= 1.0 / (1.0 + gLen * 0.115);
+
+    // Multi-scale porous cement mineral sand grain strictly inside recessed mortar up close
+    if (fw < 0.030 && outGroutMask < 0.88) {
+      float closeMortar = (1.0 - outGroutMask) * (1.0 - smoothstep(0.008, 0.030, fw));
+      float n1 = poolValueNoise(tc * 115.0 + vec2(1.7, 3.1));
+      float n2 = poolValueNoise(tc * 275.0 + vec2(5.3, 2.7));
+      outMortarGrain = ((n1 * 0.62 + n2 * 0.38) - 0.5) * closeMortar;
+
+      float gNx = poolValueNoise(tc * 128.0 + vec2(0.32, 0.0)) - poolValueNoise(tc * 128.0 - vec2(0.32, 0.0));
+      float gNy = poolValueNoise(tc * 128.0 + vec2(0.0, 0.32)) - poolValueNoise(tc * 128.0 - vec2(0.0, 0.32));
+      outGrad = baseGrad + vec2(gNx, gNy) * (closeMortar * 1.15);
+    } else {
+      outGrad = baseGrad;
+    }
+
+    // Organic kiln-fired vitreous enamel surface ripples on glazed face (gives genuine glass-like reflection warp!)
+    if (fw < 0.065 && outGroutMask > 0.15) {
+      float glazeClose = outGroutMask * (1.0 - smoothstep(0.016, 0.065, fw));
+      vec2 wP = tc * 2.6 + rnd.zw * 6.2831;
+      vec2 microWave = vec2(
+        cos(wP.x * 2.2 + sin(wP.y * 1.8)) * 0.42 + cos(tc.x * 16.0 + rnd.x * 6.28) * 0.11,
+        cos(wP.y * 2.4 + sin(wP.x * 1.6)) * 0.42 + cos(tc.y * 16.0 + rnd.y * 6.28) * 0.11
+      );
+      outGlazeGrad = baseGrad * 0.78 + microWave * (glazeClose * 0.68);
+    } else {
+      outGlazeGrad = baseGrad * 0.78;
     }
   } else {
     outGrad = vec2(0.0);
@@ -868,111 +1226,125 @@ void evalPlaneTileMetrics(
 }
 
 AnalyticalTileDetail evaluateAnalyticalTriplanarTile(
-  vec3 pomWp,
-  vec3 baseWp,
+  PomMarchResult pom,
   vec3 wn,
   vec3 tw,
+  vec2 fwX,
+  vec2 fwY,
+  vec2 fwZ,
   float tilePitch,
+  float pomDepthMeters,
   float groutHalf,
   float bevelW,
   float normalStrength,
   float isGlass
 ) {
-  // Compute derivatives on un-marched baseWp to avoid POM step-boundary derivative spikes!
-  vec2 fwX = fwidth(baseWp.zy * tilePitch);
-  vec2 fwY = fwidth(baseWp.xz * tilePitch);
-  vec2 fwZ = fwidth(baseWp.xy * tilePitch);
   float fw = max(fwX.x, fwX.y) * tw.x + max(fwY.x, fwY.y) * tw.y + max(fwZ.x, fwZ.y) * tw.z;
+  int axis = dominantTriAxis(tw);
+  bool isBoxFace = axis >= 0 && min(min(pom.hitEdgeDist.x, pom.hitEdgeDist.y), min(pom.hitEdgeDist.z, pom.hitEdgeDist.w)) < 8.5;
 
   vec2 gX = vec2(0.0), gY = vec2(0.0), gZ = vec2(0.0);
-  float gm = 0.0, bv = 0.0, ao = 0.0, rv = 0.0, tv = 0.0;
+  vec2 gzX = vec2(0.0), gzY = vec2(0.0), gzZ = vec2(0.0);
+  float gm = 0.0, bv = 0.0, ao = 0.0, rv = 0.0, tv = 0.0, mg = 0.0;
+  vec2 tcCenter = vec2(0.5);
 
-  if (tw.x > 0.02) {
-    float gmX, bvX, aoX, rvX, tvX;
-    evalPlaneTileMetrics(pomWp.zy * tilePitch, max(fwX.x, fwX.y), groutHalf, bevelW, isGlass, gX, gmX, bvX, aoX, rvX, tvX);
-    gm += gmX * tw.x; bv += bvX * tw.x; ao += aoX * tw.x; rv += rvX * tw.x; tv += tvX * tw.x;
-  }
-  if (tw.y > 0.02) {
-    float gmY, bvY, aoY, rvY, tvY;
-    evalPlaneTileMetrics(pomWp.xz * tilePitch, max(fwY.x, fwY.y), groutHalf, bevelW, isGlass, gY, gmY, bvY, aoY, rvY, tvY);
-    gm += gmY * tw.y; bv += bvY * tw.y; ao += aoY * tw.y; rv += rvY * tw.y; tv += tvY * tw.y;
-  }
-  if (tw.z > 0.02) {
-    float gmZ, bvZ, aoZ, rvZ, tvZ;
-    evalPlaneTileMetrics(pomWp.xy * tilePitch, max(fwZ.x, fwZ.y), groutHalf, bevelW, isGlass, gZ, gmZ, bvZ, aoZ, rvZ, tvZ);
-    gm += gmZ * tw.z; bv += bvZ * tw.z; ao += aoZ * tw.z; rv += rvZ * tw.z; tv += tvZ * tw.z;
+  if (axis == 0) {
+    evalPlaneTileMetrics(pom.hitWp.zy * tilePitch, pom.hitEdgeDist, tilePitch, max(fwX.x, fwX.y), groutHalf, bevelW, isGlass, isBoxFace, gX, gzX, gm, bv, ao, rv, tv, mg, tcCenter);
+  } else if (axis == 1) {
+    evalPlaneTileMetrics(pom.hitWp.xz * tilePitch, pom.hitEdgeDist, tilePitch, max(fwY.x, fwY.y), groutHalf, bevelW, isGlass, isBoxFace, gY, gzY, gm, bv, ao, rv, tv, mg, tcCenter);
+  } else if (axis == 2) {
+    evalPlaneTileMetrics(pom.hitWp.xy * tilePitch, pom.hitEdgeDist, tilePitch, max(fwZ.x, fwZ.y), groutHalf, bevelW, isGlass, isBoxFace, gZ, gzZ, gm, bv, ao, rv, tv, mg, tcCenter);
+  } else {
+    float gmT, bvT, aoT, rvT, tvT, mgT;
+    vec2 tcT;
+    if (tw.x > 0.02) {
+      evalPlaneTileMetrics(pom.hitWp.zy * tilePitch, vec4(10.0), tilePitch, max(fwX.x, fwX.y), groutHalf, bevelW, isGlass, false, gX, gzX, gmT, bvT, aoT, rvT, tvT, mgT, tcT);
+      gm += gmT * tw.x; bv += bvT * tw.x; ao += aoT * tw.x; rv += rvT * tw.x; tv += tvT * tw.x; mg += mgT * tw.x;
+      if (tw.x >= tw.y && tw.x >= tw.z) tcCenter = tcT;
+    }
+    if (tw.y > 0.02) {
+      evalPlaneTileMetrics(pom.hitWp.xz * tilePitch, vec4(10.0), tilePitch, max(fwY.x, fwY.y), groutHalf, bevelW, isGlass, false, gY, gzY, gmT, bvT, aoT, rvT, tvT, mgT, tcT);
+      gm += gmT * tw.y; bv += bvT * tw.y; ao += aoT * tw.y; rv += rvT * tw.y; tv += tvT * tw.y; mg += mgT * tw.y;
+      if (tw.y >= tw.x && tw.y >= tw.z) tcCenter = tcT;
+    }
+    if (tw.z > 0.02) {
+      evalPlaneTileMetrics(pom.hitWp.xy * tilePitch, vec4(10.0), tilePitch, max(fwZ.x, fwZ.y), groutHalf, bevelW, isGlass, false, gZ, gzZ, gmT, bvT, aoT, rvT, tvT, mgT, tcT);
+      gm += gmT * tw.z; bv += bvT * tw.z; ao += aoT * tw.z; rv += rvT * tw.z; tv += tvT * tw.z; mg += mgT * tw.z;
+      if (tw.z >= tw.x && tw.z >= tw.y) tcCenter = tcT;
+    }
   }
 
-  float nScale = 0.085 * normalStrength;
+  // Physically grounded world slope: dH/dx = (dh/du) * tilePitch * pomDepthMeters
+  // Outward normal is always normalize(wn - grad_T(H)) across ALL 6 faces (±X, ±Y, ±Z)
+  float nScale = pomDepthMeters * tilePitch * 1.65 * normalStrength;
   vec2 tnX = -gX * nScale;
   vec2 tnY = -gY * nScale;
   vec2 tnZ = -gZ * nScale;
 
-  vec3 wX = vec3(wn.x, wn.y + tnX.y * sign(wn.x + 1e-5), wn.z + tnX.x);
-  vec3 wY = vec3(wn.x + tnY.x, wn.y, wn.z + tnY.y * sign(wn.y + 1e-5));
-  vec3 wZ = vec3(wn.x + tnZ.x * sign(wn.z + 1e-5), wn.y + tnZ.y, wn.z);
+  vec3 wX = vec3(wn.x, wn.y + tnX.y, wn.z + tnX.x);
+  vec3 wY = vec3(wn.x + tnY.x, wn.y, wn.z + tnY.y);
+  vec3 wZ = vec3(wn.x + tnZ.x, wn.y + tnZ.y, wn.z);
+  vec3 baseWorldN = normalize(wX * tw.x + wY * tw.y + wZ * tw.z);
+
+  vec2 gnX = -gzX * nScale;
+  vec2 gnY = -gzY * nScale;
+  vec2 gnZ = -gzZ * nScale;
+  vec3 gWX = vec3(wn.x, wn.y + gnX.y, wn.z + gnX.x);
+  vec3 gWY = vec3(wn.x + gnY.x, wn.y, wn.z + gnY.y);
+  vec3 gWZ = vec3(wn.x + gnZ.x, wn.y + gnZ.y, wn.z);
+  vec3 glazeWorldN = normalize(gWX * tw.x + gWY * tw.y + gWZ * tw.z);
+
+  // Smooth 3D corner bullnose & carved adjacent notch normal blending
+  if (pom.adjBlend > 0.01) {
+    vec3 adjTangN = normalize(pom.adjNormal + (baseWorldN - wn) * 0.45);
+    baseWorldN = normalize(mix(baseWorldN, adjTangN, pom.adjBlend * 0.78));
+    glazeWorldN = normalize(mix(glazeWorldN, pom.adjNormal, pom.adjBlend * 0.58));
+  }
 
   AnalyticalTileDetail res;
-  res.worldNormal = normalize(wX * tw.x + wY * tw.y + wZ * tw.z);
+  res.worldNormal = baseWorldN;
+  res.glazeNormal = glazeWorldN;
   res.groutMask = clamp(gm, 0.0, 1.0);
   res.bevelProfile = clamp(bv, 0.0, 1.0);
-  res.cavityAO = clamp(ao, 0.5, 1.0);
+  res.cavityAO = clamp(ao, 0.42, 1.0);
   res.roughVar = rv;
   res.toneVar = tv;
+  res.mortarGrain = mg;
   res.filterWidth = fw;
+  res.tileCenterUv = tcCenter;
   return res;
 }
 
-float poolCausticLayer(vec2 uv, float t) {
+// R, G and B see the same moving Voronoi sites. Only the ray offsets differ.
+vec3 poolCausticLayer(vec2 uv, vec2 disp, float t) {
   vec2 n = floor(uv);
   vec2 f = fract(uv);
-  float md1 = 8.0;
-  float md2 = 8.0;
+  vec3 md1 = vec3(8.), md2 = vec3(8.);
+  float spread = dot(disp, disp);
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 g = vec2(float(i), float(j));
-      vec2 o = poolHash22(n + g);
-      o = 0.5 + 0.43 * sin(t * 0.88 + 6.28318 * o);
+      vec2 o = .5 + .43 * sin(t * .88 + 6.28318 * poolHash22(n + g));
       vec2 r = g + o - f;
-      float d = dot(r, r);
-      if (d < md1) {
-        md2 = md1;
-        md1 = d;
-      } else if (d < md2) {
-        md2 = d;
-      }
+      float offset = 2. * dot(r, disp);
+      vec3 d = dot(r, r) + vec3(spread - offset, 0., spread + offset);
+      md2 = min(md2, max(md1, d));
+      md1 = min(md1, d);
     }
   }
-  float edge = sqrt(md2) - sqrt(md1);
-  return pow(clamp(1.0 - edge * 2.52, 0.0, 1.0), 4.0);
+  vec3 edge = sqrt(md2) - sqrt(max(md1, vec3(0.)));
+  vec3 focus = max(vec3(0.), 1. - edge * 2.52);
+  return focus * focus * focus * focus;
 }
 
-// Dual-layer chromatic prismatic caustics scaling dynamically with water agitation level
 vec3 computeChromaticPoolCaustics(vec3 wp, vec3 wn, float t) {
-  float agitSpeed = 0.72 + uWaterAgitation * 0.30;
-  float tt = t * agitSpeed;
-  vec2 proj = wp.xz * 0.58 + wp.y * 0.21;
-  vec2 drift1 = vec2(tt * 0.058, -tt * 0.044);
-  vec2 drift2 = vec2(-tt * 0.048, -tt * 0.070);
-
-  // Subtle physical R/G/B refractive dispersion across caustic focal lines
-  vec2 disp = normalize(uKeyLightDir.xz + vec2(0.35, 0.25)) * (0.022 + uWaterAgitation * 0.008);
-
-  float c1R = poolCausticLayer(proj + drift1 + disp, tt);
-  float c1G = poolCausticLayer(proj + drift1, tt);
-  float c1B = poolCausticLayer(proj + drift1 - disp, tt);
-
-  float c2G = poolCausticLayer(proj * 1.54 + drift2 + 4.3, tt * 1.12);
-  float c2B = poolCausticLayer(proj * 1.54 + drift2 - disp * 1.1 + 4.3, tt * 1.12);
-
-  vec3 net = clamp(
-    vec3(c1R, c1G, c1B) * 0.64 + vec3(c2G * 0.92, c2G, c2B) * 0.56,
-    vec3(0.0),
-    vec3(1.25)
-  );
-  float agitGain = 0.86 + uWaterAgitation * 0.14;
-  float upMask = clamp(wn.y * 0.58 + 0.44, 0.12, 1.0);
-  return net * (upMask * agitGain);
+  float tt = t * (.72 + uWaterAgitation * .30);
+  vec2 proj = wp.xz * .58 + wp.y * .21;
+  vec2 disp = normalize(uKeyLightDir.xz + vec2(.35, .25)) * (.022 + uWaterAgitation * .008);
+  vec3 c1 = poolCausticLayer(proj + tt * vec2(.058, -.044), disp, tt);
+  vec3 c2 = poolCausticLayer(proj * 1.54 + tt * vec2(-.048, -.070) + 4.3, disp * 1.1, tt * 1.12);
+  float upMask = clamp(wn.y * .58 + .44, .12, 1.);
+  return (c1 * .64 + c2 * .56) * (upMask * (.86 + uWaterAgitation * .14));
 }
 
 vec4 sampleLevelField(vec2 xz) {
@@ -980,23 +1352,94 @@ vec4 sampleLevelField(vec2 xz) {
   return texture2D(uFieldMap, clamp(uv, 0.002, 0.998));
 }
 
-float computeWetFactor(vec3 wp, float waterPresence, out float outWetStreak) {
-  outWetStreak = 0.0;
-  if (waterPresence < 0.02) return 0.0;
-  float hAbove = wp.y - uWaterLevel;
-  if (hAbove < 0.0) {
-    outWetStreak = waterPresence;
-    return waterPresence;
+struct WetSurface {
+  float height;
+  float damp;
+  float film;
+  float rim;
+  vec3 normal;
+};
+
+WetSurface waterOnTile(vec3 wp, vec3 face, AnalyticalTileDetail tile, float presence, float dist) {
+  WetSurface wet = WetSurface(uWaterLevel, 0., 0., 0., tile.glazeNormal);
+  float y = wp.y - uWaterLevel;
+  if (presence < .015 || y > max(.95, uWetBandHeight * 1.4)) return wet;
+
+  float seam = 1. - tile.groutMask;
+  float lip = (1. - tile.bevelProfile) * tile.groutMask;
+  float supply = smoothstep(.045, .68, presence);
+  float band = max(.04, uWetBandHeight + uWaveSplashScale * .4);
+  float base = (1. - smoothstep(0., band, y)) * presence;
+  wet.damp = base;
+  wet.film = base * .36;
+  vec2 uv = (wp.xz - uContactGrid.xy) * uContactGrid.z + .5;
+  float nearMask = 1. - smoothstep(5.5, 7.8, dist);
+  if (nearMask <= 0. || uContactGrid.z <= 0. || y < -.95) return wet;
+
+  vec4 levels = texture2D(uContactMap, uv);
+  wet.height = mix(uWaterLevel, levels.r, nearMask);
+  float h = wp.y - levels.r;
+  float aa = clamp(tile.filterWidth / uTilePitch, .00045, .013);
+  float wick = .003 + .031 * seam + .008 * lip;
+  float soaked = 1. - smoothstep(levels.a + wick, levels.a + wick + .016 + .042 * seam, wp.y);
+  float wall = 1. - smoothstep(.12, .84, abs(face.y));
+  float detail = uWetDetail * wall * (1. - smoothstep(.0018, .006, aa));
+  float front = mix(levels.g, levels.b, seam * .8 + lip * .32) + wick;
+  float drops = 0.;
+  vec2 slope = vec2(0.);
+  if (detail > .001 && h > -.012 && wp.y < levels.a + wick + .06) {
+    // Gravity runs down fixed paths on the wall. The head tracks the draining
+    // film, leaving narrower threads attached to the previous crest.
+    float s = abs(face.x) > abs(face.z) ? wp.z : wp.x;
+    float drift = poolValueNoise(vec2(s * 41., wp.y * 9.)) - .5;
+    float lane = (s + .007 * drift + .0008 * sin(85. * wp.y + s * 46.)) * 27.;
+    vec4 seed = poolTileHash4(vec2(floor(lane), 13.));
+    float dx = (fract(lane) - .5 - (seed.x - .5) * .56) / 27.;
+    float retention = smoothstep(.31, .84, seed.y);
+    float r = .0011 + .0022 * seed.z;
+    float tail = 1. - smoothstep(r * .22, r * .74 + aa, abs(dx));
+    float head = mix(levels.a, levels.b, .21 + .79 * seed.w);
+    float lengthWet = levels.a - head;
+    float dy = wp.y - head;
+    vec2 q = vec2(dx, dy * (.53 + .4 * seed.x)) / r;
+    q.x *= 1. + .23 * clamp(q.y, -1., 1.);
+    float bead = (1. - smoothstep(.68, 1. + aa / r, length(q)))
+               * smoothstep(.004, .018, lengthWet) * retention;
+    float thread = tail * smoothstep(0., .006, dy) * (1. - smoothstep(.003, .058, dy))
+                 * (1. - smoothstep(-.004, .001, wp.y - levels.a)) * retention;
+    drops = max(bead, thread * (.46 + .40 * seed.y));
+    float fingers = poolValueNoise(vec2(s * 53., wp.y * 6.));
+    front += detail * (min(.14, levels.b - levels.g) * (.09 + .48 * fingers) * (1. - seam)
+                      + drift * .011 + .006 * (seed.w - .5) * tail);
+    slope = q * (.52 * bead) + vec2(dx / r * thread * .22, 0.);
+    slope += vec2(drift, fingers - .5) * .057;
+    // Small pinned beads persist between rivulets after the continuous sheet breaks.
+    vec2 cell = vec2(s, wp.y) * 68.;
+    vec4 pin = poolTileHash4(floor(cell));
+    float radius = .045 + .113 * pin.z * pin.z;
+    vec2 d = (fract(cell) - .5 + (pin.xy - .5) * .6) / radius;
+    float micro = (1. - smoothstep(.52, 1. + aa * 68. / radius, length(d)))
+                * smoothstep(.52, .92, pin.w) * smoothstep(.0, .009, levels.a - wp.y)
+                * smoothstep(.0, .007, wp.y - front) * (1. - seam);
+    drops = max(drops, micro);
+    slope += d * (.61 * micro);
+    drops *= detail;
   }
-  float tide1 = poolValueNoise(wp.xz * 1.18 + vec2(wp.x * 0.18, wp.z * 0.18));
-  float streakNoise = poolValueNoise(vec2((wp.x + wp.z) * 4.4, wp.y * 0.55));
-  float microDrip = poolValueNoise(vec2((wp.x - wp.z) * 11.5, wp.y * 1.35));
-  float agitBoost = uWaterAgitation * 0.08 + uWaveSplashScale * 0.25;
-  float band = (uWetBandHeight + tide1 * (0.14 + agitBoost) + streakNoise * 0.12) * waterPresence;
-  float capillary = (1.0 - smoothstep(-0.015, max(0.05, band), hAbove)) * waterPresence;
-  outWetStreak = clamp((streakNoise * 0.65 + microDrip * 0.35 - 0.38) * 2.2, 0.0, 1.0)
-               * (1.0 - smoothstep(0.0, max(0.12, band * 1.65), hAbove)) * waterPresence;
-  return clamp(max(capillary, outWetStreak * 0.58), 0.0, 1.0);
+
+  float coverage = 1. - smoothstep(-.004 - aa, .002 + aa, wp.y - front);
+  float meniscus = 1. - smoothstep(.0004, .0026 + aa, abs(h - wick * .45));
+  float edge = 4. * coverage * (1. - coverage);
+  float exposed = smoothstep(-.006, .001, h);
+  float gloss = max(coverage, max(drops, meniscus)) * exposed;
+  wet.damp = mix(base, supply * max(soaked, max(gloss, base * (.16 + .43 * seam))), nearMask);
+  wet.film = mix(wet.film, gloss * supply, nearMask);
+  wet.rim = (meniscus * .44 + edge * .22) * wall * supply * nearMask;
+  vec3 tangent = abs(face.x) > abs(face.z) ? vec3(0.,0.,1.) : vec3(1.,0.,0.);
+  vec3 waterN = mix(tile.glazeNormal, face, .38 + .51 * seam);
+  waterN += tangent * slope.x * detail;
+  waterN.y += slope.y * detail + wall * (.28 * meniscus + .095 * edge);
+  wet.normal = normalize(mix(tile.glazeNormal, waterN, wet.film));
+  return wet;
 }
 
 vec3 computeTriplanarWeights(vec3 wn) {
@@ -1013,6 +1456,7 @@ interface TileReliefConfig {
   bevelFrac: number;
   normalBoost: number;
   causticMultiplier: number;
+  groutRgb: [number, number, number];
   isGlassBlock?: boolean;
 }
 
@@ -1029,22 +1473,31 @@ function injectTriplanarPorcelainShader(
     bevelFrac,
     normalBoost,
     causticMultiplier,
+    groutRgb,
     isGlassBlock = false
   } = cfg;
 
   const tilePitch = invTileScale * tilesPerRepeat;
+  const groutColorLinear = new THREE.Color(groutRgb[0] / 255, groutRgb[1] / 255, groutRgb[2] / 255).convertSRGBToLinear();
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTilePitch = { value: tilePitch };
     shader.uniforms.uTileScale = { value: invTileScale };
+    shader.uniforms.uTilesPerRepeat = { value: tilesPerRepeat };
     shader.uniforms.uPomDepth = { value: pomDepthMeters };
     shader.uniforms.uGroutHalf = { value: groutHalfFrac };
     shader.uniforms.uBevel = { value: bevelFrac };
     shader.uniforms.uNormalBoost = { value: normalBoost };
     shader.uniforms.uCausticGain = { value: causticMultiplier };
+    shader.uniforms.uGroutColor = { value: groutColorLinear };
     shader.uniforms.uPoolTime = shared.uPoolTime;
     shader.uniforms.uWaterLevel = shared.uWaterLevel;
     shader.uniforms.uWetBandHeight = shared.uWetBandHeight;
+    shader.uniforms.uContactMap = shared.uContactMap;
+    shader.uniforms.uContactGrid = shared.uContactGrid;
+    shader.uniforms.uWetMirror = shared.uWetMirror;
+    shader.uniforms.uWetProjection = shared.uWetProjection;
+    shader.uniforms.uWetDetail = shared.uWetDetail;
     shader.uniforms.uCausticStrength = shared.uCausticStrength;
     shader.uniforms.uWallBounceCaustic = shared.uWallBounceCaustic;
     shader.uniforms.uWaveSplashScale = shared.uWaveSplashScale;
@@ -1064,8 +1517,10 @@ function injectTriplanarPorcelainShader(
       .replace(
         '#include <common>',
         `#include <common>
+        attribute vec4 aEdgeDist;
         varying vec3 vPoolWorldPos;
-        varying vec3 vPoolWorldNormal;`
+        varying vec3 vPoolWorldNormal;
+        varying vec4 vPoolEdgeDist;`
       )
       .replace(
         '#include <worldpos_vertex>',
@@ -1080,7 +1535,8 @@ function injectTriplanarPorcelainShader(
         #ifdef USE_INSTANCING
           poolNormMat = poolNormMat * mat3(instanceMatrix);
         #endif
-        vPoolWorldNormal = normalize(poolNormMat * objectNormal);`
+        vPoolWorldNormal = normalize(poolNormMat * objectNormal);
+        vPoolEdgeDist = (aEdgeDist.x + aEdgeDist.y < 0.005) ? vec4(10.0) : aEdgeDist;`
       );
 
     const isGlassStr = isGlassBlock ? '1.0' : '0.0';
@@ -1097,26 +1553,40 @@ function injectTriplanarPorcelainShader(
         vec3 triWn = normalize(vPoolWorldNormal);
         vec3 triW = computeTriplanarWeights(triWn);
 
+        // Compute screen-space derivatives strictly BEFORE any silhouette discard
+        vec2 poolFwX = fwidth(vPoolWorldPos.zy * uTilePitch);
+        vec2 poolFwY = fwidth(vPoolWorldPos.xz * uTilePitch);
+        vec2 poolFwZ = fwidth(vPoolWorldPos.xy * uTilePitch);
+        float poolFwBase = max(poolFwX.x, poolFwX.y) * triW.x
+                         + max(poolFwY.x, poolFwY.y) * triW.y
+                         + max(poolFwZ.x, poolFwZ.y) * triW.z;
+
         vec3 poolCamVec = cameraPosition - vPoolWorldPos;
         float poolViewDist = length(poolCamVec);
         vec3 poolViewDirW = poolCamVec / max(poolViewDist, 1e-4);
         vec3 poolFaceN = dot(triWn, poolViewDirW) >= 0.0 ? triWn : -triWn;
 
-        float poolPomFade = 1.0 - smoothstep(6.5, 15.5, poolViewDist);
-        float poolPomHitDepth = 0.0;
-        vec3 poolPomWp = marchTriplanarTilePOM(
+        // Fade POM with both distance and grazing screen-space footprint to eliminate far grazing sparkle & save GPU work
+        float poolPomFade = (1.0 - smoothstep(6.5, 15.5, poolViewDist))
+                          * (1.0 - smoothstep(0.12, 0.36, poolFwBase));
+        PomMarchResult poolPom = marchTriplanarTilePOM(
           vPoolWorldPos,
           poolFaceN,
           poolViewDirW,
           triW,
+          vPoolEdgeDist,
           uPomDepth,
           poolPomFade,
           uTilePitch,
           uGroutHalf,
           uBevel,
-          ${isGlassStr},
-          poolPomHitDepth
+          ${isGlassStr}
         );
+
+        if (poolPom.clipped) discard;
+
+        vec3 poolPomWp = poolPom.hitWp;
+        float poolPomHitDepth = poolPom.hitDepth;
 
         float poolPomShadow = computeTilePomSelfShadow(
           poolPomWp,
@@ -1132,11 +1602,14 @@ function injectTriplanarPorcelainShader(
         );
 
         AnalyticalTileDetail poolTile = evaluateAnalyticalTriplanarTile(
-          poolPomWp,
-          vPoolWorldPos,
+          poolPom,
           triWn,
           triW,
+          poolFwX,
+          poolFwY,
+          poolFwZ,
           uTilePitch,
+          uPomDepth,
           uGroutHalf,
           uBevel,
           uNormalBoost,
@@ -1147,8 +1620,8 @@ function injectTriplanarPorcelainShader(
         vec4 poolFieldSelf = sampleLevelField(vPoolWorldPos.xz);
         float poolWaterNear = max(poolField.r, poolFieldSelf.r * 0.85);
         float poolSunlitWater = max(poolField.g, poolFieldSelf.g * 0.65);
-        float poolWetStreak = 0.0;
-        float poolWet = computeWetFactor(vPoolWorldPos, poolWaterNear, poolWetStreak);
+        WetSurface poolFilm = waterOnTile(poolPomWp, poolFaceN, poolTile, poolWaterNear, poolViewDist);
+        float poolWet = poolFilm.damp;
         vec3 poolPerturbedWorldN = poolTile.worldNormal;
         float poolKernelRoughness = 0.0;`
       );
@@ -1159,16 +1632,43 @@ function injectTriplanarPorcelainShader(
           '#include <map_fragment>',
           `#ifdef USE_MAP
             float poolInvTile = uTileScale;
-            vec4 triCol =
-              texture2D(map, poolPomWp.zy * poolInvTile) * triW.x +
-              texture2D(map, poolPomWp.xz * poolInvTile) * triW.y +
-              texture2D(map, poolPomWp.xy * poolInvTile) * triW.z;
+            vec4 triCol;
+            if (triW.x > 0.98) {
+              triCol = texture2D(map, poolPomWp.zy * poolInvTile);
+            } else if (triW.y > 0.98) {
+              triCol = texture2D(map, poolPomWp.xz * poolInvTile);
+            } else if (triW.z > 0.98) {
+              triCol = texture2D(map, poolPomWp.xy * poolInvTile);
+            } else {
+              triCol =
+                texture2D(map, poolPomWp.zy * poolInvTile) * triW.x +
+                texture2D(map, poolPomWp.xz * poolInvTile) * triW.y +
+                texture2D(map, poolPomWp.xy * poolInvTile) * triW.z;
+            }
 
-            // Blend razor-sharp infinite-res analytical grout & porcelain glaze over close-up texture to eliminate 170px magnification blur
-            float closeSharp = 1.0 - smoothstep(0.012, 0.095, poolTile.filterWidth);
-            vec3 crispTileCol = triCol.rgb * (1.02 + poolTile.toneVar);
-            vec3 crispGroutCol = triCol.rgb * 0.94;
-            triCol.rgb = mix(triCol.rgb, mix(crispGroutCol, crispTileCol, poolTile.groutMask), closeSharp * 0.68);
+            // Up close, eliminate 170px-per-tile texture magnification blur with infinite-res analytical ceramic + gritty mortar
+            float closeSharp = 1.0 - smoothstep(0.012, 0.088, poolTile.filterWidth);
+            if (closeSharp > 0.005) {
+              // Mip-0 tap at tile interior center (zero grout blur, zero cell-boundary mip jump, preserves mosaic palettes)
+              vec3 pureTileBody = textureLod(map, poolTile.tileCenterUv, 0.0).rgb;
+
+              // Snell's law sub-glaze optical refraction parallax (~1.5mm vitreous enamel thickness, IOR 1.54)
+              vec3 refrDir = refract(-poolViewDirW, poolTile.glazeNormal, 1.0 / 1.54);
+              vec3 subGlazeWp = poolPomWp + refrDir * 0.0026;
+              float bodyMottle = (poolValueNoise(subGlazeWp.xz * 12.0 + subGlazeWp.y * 12.0) - 0.5) * 0.022
+                               + (poolValueNoise(subGlazeWp.xz * 34.0 - subGlazeWp.y * 34.0) - 0.5) * 0.010;
+
+              // Subtle cool vitreous glaze pooling along the curved ceramic bevel shoulder
+              float glazePool = smoothstep(0.08, 0.45, poolTile.bevelProfile) * (1.0 - smoothstep(0.55, 0.98, poolTile.bevelProfile));
+              vec3 glazeTint = mix(vec3(1.0), vec3(0.955, 0.988, 0.996), glazePool * 0.65);
+              vec3 crispTileCol = pureTileBody * (1.015 + poolTile.toneVar + bodyMottle) * glazeTint;
+
+              // Gritty recessed porous cement mortar with fine mineral sand variation
+              vec3 crispGroutCol = uGroutColor * (1.0 + poolTile.mortarGrain * 0.44);
+
+              vec3 analyticalCol = mix(crispGroutCol, crispTileCol, poolTile.groutMask);
+              triCol.rgb = mix(triCol.rgb, analyticalCol, closeSharp * 0.92);
+            }
             diffuseColor *= triCol;
           #endif`
         )
@@ -1177,61 +1677,69 @@ function injectTriplanarPorcelainShader(
           `float roughnessFactor = roughness;
           #ifdef USE_ROUGHNESSMAP
             float poolInvTileR = uTileScale;
-            float triRough =
-              texture2D(roughnessMap, poolPomWp.zy * poolInvTileR).g * triW.x +
-              texture2D(roughnessMap, poolPomWp.xz * poolInvTileR).g * triW.y +
-              texture2D(roughnessMap, poolPomWp.xy * poolInvTileR).g * triW.z;
+            float triRough;
+            if (triW.x > 0.98) {
+              triRough = texture2D(roughnessMap, poolPomWp.zy * poolInvTileR).g;
+            } else if (triW.y > 0.98) {
+              triRough = texture2D(roughnessMap, poolPomWp.xz * poolInvTileR).g;
+            } else if (triW.z > 0.98) {
+              triRough = texture2D(roughnessMap, poolPomWp.xy * poolInvTileR).g;
+            } else {
+              triRough =
+                texture2D(roughnessMap, poolPomWp.zy * poolInvTileR).g * triW.x +
+                texture2D(roughnessMap, poolPomWp.xz * poolInvTileR).g * triW.y +
+                texture2D(roughnessMap, poolPomWp.xy * poolInvTileR).g * triW.z;
+            }
             roughnessFactor *= triRough;
           #endif
 
-          // Crisp dual-material separation: porous matte grout (0.89) vs glossy glazed ceramic face (0.105 ± var)
+          // Crisp dual-material separation: porous matte cement mortar (0.92) vs ceramic body under vitreous glaze (0.165)
           float analyticalRough = mix(
-            0.89,
-            clamp(0.105 + poolTile.roughVar + (1.0 - poolTile.bevelProfile) * 0.055, 0.055, 0.28),
+            0.92,
+            clamp(0.165 + poolTile.roughVar + (1.0 - poolTile.bevelProfile) * 0.048, 0.08, 0.32),
             poolTile.groutMask
           );
-          float detailRoughBlend = 1.0 - smoothstep(0.04, 0.28, poolTile.filterWidth);
-          roughnessFactor = mix(roughnessFactor, analyticalRough, detailRoughBlend * 0.82);
+          float detailRoughBlend = 1.0 - smoothstep(0.035, 0.25, poolTile.filterWidth);
+          roughnessFactor = mix(roughnessFactor, analyticalRough, detailRoughBlend * 0.88);
 
           // Realistic waterline capillary wetness & specular wet streaks
-          float wetTargetRough = mix(0.20, 0.032, poolTile.groutMask);
-          roughnessFactor = mix(roughnessFactor, wetTargetRough, clamp(poolWet * 0.92 + poolWetStreak * 0.35, 0.0, 0.96));`
+          roughnessFactor = mix(roughnessFactor, .045, poolFilm.film);`
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#ifdef USE_NORMALMAP_TANGENTSPACE
-            poolPerturbedWorldN = poolTile.worldNormal;
+            poolPerturbedWorldN = normalize(mix(poolTile.worldNormal, poolFilm.normal, poolFilm.film * .84));
             normal = normalize((viewMatrix * vec4(poolPerturbedWorldN, 0.0)).xyz);
           #endif
 
           vec3 dndu = dFdx(poolPerturbedWorldN);
           vec3 dndv = dFdy(poolPerturbedWorldN);
-          float normVariance = 0.38 * (dot(dndu, dndu) + dot(dndv, dndv));
+          float normVariance = 0.34 * (dot(dndu, dndu) + dot(dndv, dndv));
           poolKernelRoughness = min(sqrt(normVariance), 0.24);
-          float kernelRough2 = min(1.8 * normVariance, 0.18);
+          float kernelRough2 = min(1.6 * normVariance, 0.16);
           roughnessFactor = sqrt(clamp(roughnessFactor * roughnessFactor + kernelRough2, 0.001, 1.0));`
         )
         .replace(
           '#include <clearcoat_normal_fragment_maps>',
           `#ifdef USE_CLEARCOAT_NORMALMAP
-            // Clearcoat glaze has slightly smoother cushion curvature than underlying porcelain body
-            vec3 ccWorldN = normalize(mix(triWn, poolTile.worldNormal, 0.76));
-            clearcoatNormal = normalize((viewMatrix * vec4(ccWorldN, 0.0)).xyz);
+            // Distinct vitreous glass clearcoat normal with kiln-fired ripples & crisp bevel highlight roll
+            clearcoatNormal = normalize((viewMatrix * vec4(poolFilm.normal, 0.0)).xyz);
           #endif`
         )
         .replace(
           '#include <lights_physical_fragment>',
           `#include <lights_physical_fragment>
           #ifdef USE_CLEARCOAT
-            // Grout joints are matte porous cement when dry (clearcoat -> 0.03), becoming glossy water-filled meniscus when wet!
-            float dryClearcoat = mix(0.03, clearcoat, poolTile.groutMask);
-            material.clearcoat = clamp(mix(dryClearcoat, 0.98, clamp(poolWet * 0.92 + poolWetStreak * 0.45, 0.0, 1.0)), 0.0, 1.0);
+            // Dry porous cement grout has zero glass glaze (0.0); ceramic face has crisp vitreous glaze (0.97)
+            // Wet grout fills with a glossy capillary water meniscus!
+            float dryClearcoat = mix(0.0, clearcoat, smoothstep(0.12, 0.78, poolTile.groutMask));
+            material.clearcoat = mix(dryClearcoat, .99, poolFilm.film);
 
-            float tileCcRough = clamp(clearcoatRoughness + poolTile.roughVar * 0.55 + (1.0 - poolTile.bevelProfile) * 0.024, 0.030, 0.35);
-            float dryCcRough = mix(0.65, tileCcRough, poolTile.groutMask);
+            float tileCcRough = clamp(clearcoatRoughness + poolTile.roughVar * 0.50 + (1.0 - poolTile.bevelProfile) * 0.022, 0.026, 0.30);
+            float dryCcRough = mix(0.75, tileCcRough, poolTile.groutMask);
             material.clearcoatRoughness = clamp(
-              mix(dryCcRough, 0.028, clamp(poolWet * 0.92 + poolWetStreak * 0.40, 0.0, 1.0)) + poolKernelRoughness * 0.55,
-              0.028,
+              mix(dryCcRough, 0.026, poolFilm.film) + poolKernelRoughness * 0.50,
+              0.026,
               1.0
             );
           #endif`
@@ -1244,7 +1752,9 @@ function injectTriplanarPorcelainShader(
         `#include <color_fragment>
 
         float macroEnclosureAO = mix(0.78, 1.0, poolFieldSelf.b);
-        diffuseColor.rgb *= macroEnclosureAO * poolTile.cavityAO;
+        // Slightly deepen contact AO inside deeply recessed 3D POM cavities & notched corners
+        float pomCavityDarken = 1.0 - clamp(poolPomHitDepth * (1.0 - poolTile.groutMask) * 0.22, 0.0, 0.24);
+        diffuseColor.rgb *= macroEnclosureAO * poolTile.cavityAO * pomCavityDarken;
 
         if (uGrimeStrength > 0.01) {
           float dampPatch = poolValueNoise(poolPomWp.xz * 0.32 + poolPomWp.y * 0.34);
@@ -1256,12 +1766,13 @@ function injectTriplanarPorcelainShader(
           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.28, 0.34, 0.32), clamp(grimeHeight * 0.62, 0.0, 0.72));
         }
 
-        // Physical wet-porcelain optics: porous cement grout darkens strongly when wet (0.48),
-        // while non-porous glazed ceramic tiles stay crisp white (0.91) and gain mirror gloss!
-        float wetAlbedoScale = mix(0.48, 0.91, poolTile.groutMask);
+        // Physical wet-porcelain optics: porous cement grout darkens strongly when wet (0.45),
+        // while non-porous glazed ceramic tiles stay crisp white (0.92) and gain mirror gloss!
+        float wetAlbedoScale = mix(0.45, 0.92, poolTile.groutMask);
         diffuseColor.rgb *= mix(1.0, wetAlbedoScale, poolWet * 0.92);
 
-        float subD = max(0.0, uWaterLevel - vPoolWorldPos.y) * poolWaterNear;
+        diffuseColor.rgb *= mix(vec3(1.), vec3(.73, .83, .87), poolFilm.film);
+        float subD = max(0.0, poolFilm.height - poolPomWp.y) * poolWaterNear;
         if (subD > 0.001) {
           vec3 subAbsorb = exp(-subD * vec3(0.46, 0.18, 0.15));
           float abyssFade = exp(-max(0.0, subD - 1.8) * 0.18);
@@ -1275,15 +1786,15 @@ function injectTriplanarPorcelainShader(
 
         // Apply 3D POM bevel & mortar self-shadowing to direct lighting
         reflectedLight.directDiffuse *= poolPomShadow;
-        reflectedLight.directSpecular *= mix(0.35, 1.0, poolPomShadow);
+        reflectedLight.directSpecular *= mix(0.28, 1.0, poolPomShadow);
         #ifdef USE_CLEARCOAT
-          clearcoatSpecularDirect *= mix(0.40, 1.0, poolPomShadow);
+          clearcoatSpecularDirect *= mix(0.32, 1.0, poolPomShadow);
         #endif
 
         float directLitLuma = dot(reflectedLight.directDiffuse, vec3(0.3333));
         float lightGate = clamp(0.18 + directLitLuma * 1.38, 0.0, 1.42);
 
-        float subDepthC = uWaterLevel - vPoolWorldPos.y;
+        float subDepthC = poolFilm.height - poolPomWp.y;
         if (subDepthC > -0.04 && poolWaterNear > 0.1) {
           float underMask = smoothstep(-0.03, 0.14, subDepthC) * poolWaterNear;
           float depthFade = exp(-max(0.0, subDepthC) * 0.19);
@@ -1292,7 +1803,7 @@ function injectTriplanarPorcelainShader(
         }
 
         // Lumen-style upward turquoise/aqua water-to-ceiling & wall indirect radiosity + bounced caustics
-        float aboveH = vPoolWorldPos.y - uWaterLevel;
+        float aboveH = -subDepthC;
         if (aboveH > 0.0 && aboveH < 16.0 && poolWaterNear > 0.02) {
           if (aboveH < 5.2 && poolSunlitWater > 0.02) {
             float heightFade = pow(1.0 - smoothstep(0.0, 5.2, aboveH), 1.65);
@@ -1327,6 +1838,22 @@ function injectTriplanarPorcelainShader(
       .replace(
         '#include <fog_fragment>',
         `#include <fog_fragment>
+        // Reuse the water mirror for distant architecture. Fade off-screen
+        // rays back to the material's environment lighting.
+        if (uWetDetail > .5 && poolFilm.film > .005 && poolViewDist < 7.8) {
+          vec3 R = reflect(-poolViewDirW, poolFilm.normal);
+          vec4 clip = uWetProjection * vec4(R.x, abs(R.y), R.z, 0.);
+          vec2 mirrorUV = .5 + .5 * clip.xy / max(.001, clip.w);
+          vec2 boundary = abs(mirrorUV - .5);
+          float valid = 1. - smoothstep(.37, .498, max(boundary.x, boundary.y));
+          vec3 mirrorColor = min(texture2D(uWetMirror, mirrorUV).rgb, vec3(2.4));
+          mirrorColor *= mix(vec3(.24,.54,.61), vec3(1.), smoothstep(-.22,.08,R.y));
+          float nv = clamp(dot(poolFilm.normal, poolViewDirW), 0., 1.);
+          float fresnel = .035 + .88 * pow(1. - nv, 5.);
+          float mask = poolFilm.film * (1. - smoothstep(4., 7.8, poolViewDist));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, mirrorColor, mask * valid * fresnel);
+          gl_FragColor.rgb += poolFilm.rim * (.016 + .051 * fresnel) * uCausticColor;
+        }
         // Opaque ceramic stores the effective surface roughness in unused HDR alpha.
         gl_FragColor.a = clamp(roughnessFactor, 0.035, 0.96);
         if (uHeightMistStrength > 0.005) {
@@ -1343,10 +1870,11 @@ function injectTriplanarPorcelainShader(
   };
 
   material.customProgramCacheKey = () =>
-    `triplanar-porcelain-pom-v7-${isGlassBlock}-${invTileScale > 0}`;
+    `triplanar-porcelain-pom-v11-${isGlassBlock}-${invTileScale > 0}`;
 }
 
 export async function createPoolMaterialsAsync(
+  contact: WaterContact,
   onProgress?: (fraction: number, label: string) => void
 ): Promise<PoolMaterialSet> {
   onProgress?.(0.02, 'SYNTHESIZING GLAZED PORCELAIN TILE MAPS...');
@@ -1404,6 +1932,7 @@ export async function createPoolMaterialsAsync(
   const defaultField = createDefaultFieldTexture();
 
   const shared: PoolSharedUniforms = {
+    ...contact,
     uPoolTime: { value: 0 },
     uWaterLevel: { value: WATER_LEVEL },
     uWetBandHeight: { value: 0.44 },
@@ -1430,21 +1959,22 @@ export async function createPoolMaterialsAsync(
     roughnessMap: whiteMaps.roughnessMap,
     roughness: 1.0,
     metalness: 0.0,
-    clearcoat: 0.94,
-    clearcoatRoughness: 0.052,
+    clearcoat: 0.97,
+    clearcoatRoughness: 0.038,
     clearcoatNormalMap: whiteMaps.normalMap,
     clearcoatNormalScale: new THREE.Vector2(0.55, 0.55),
-    ior: 1.53,
+    ior: 1.54,
     vertexColors: true
   });
   injectTriplanarPorcelainShader(whiteTile, shared, {
     invTileScale: 1.0 / 2.4,
     tilesPerRepeat: 6.0,
-    pomDepthMeters: 0.0155,
-    groutHalfFrac: 0.028,
-    bevelFrac: 0.105,
-    normalBoost: 1.15,
-    causticMultiplier: 1.0
+    pomDepthMeters: 0.0175,
+    groutHalfFrac: 0.021,
+    bevelFrac: 0.042,
+    normalBoost: 1.12,
+    causticMultiplier: 1.0,
+    groutRgb: [142, 150, 154]
   });
 
   const accentTile = new THREE.MeshPhysicalMaterial({
@@ -1454,21 +1984,22 @@ export async function createPoolMaterialsAsync(
     roughnessMap: accentMaps.roughnessMap,
     roughness: 0.98,
     metalness: 0.02,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.058,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.044,
     clearcoatNormalMap: accentMaps.normalMap,
     clearcoatNormalScale: new THREE.Vector2(0.50, 0.50),
-    ior: 1.53,
+    ior: 1.54,
     vertexColors: true
   });
   injectTriplanarPorcelainShader(accentTile, shared, {
     invTileScale: 1.0 / 1.6,
     tilesPerRepeat: 8.0,
-    pomDepthMeters: 0.0110,
-    groutHalfFrac: 0.033,
-    bevelFrac: 0.115,
-    normalBoost: 1.10,
-    causticMultiplier: 0.88
+    pomDepthMeters: 0.0125,
+    groutHalfFrac: 0.025,
+    bevelFrac: 0.056,
+    normalBoost: 1.02,
+    causticMultiplier: 0.88,
+    groutRgb: [60, 70, 74]
   });
 
   const cobaltMosaicTile = new THREE.MeshPhysicalMaterial({
@@ -1478,21 +2009,22 @@ export async function createPoolMaterialsAsync(
     roughnessMap: cobaltMaps.roughnessMap,
     roughness: 0.92,
     metalness: 0.04,
-    clearcoat: 0.95,
-    clearcoatRoughness: 0.048,
+    clearcoat: 0.97,
+    clearcoatRoughness: 0.036,
     clearcoatNormalMap: cobaltMaps.normalMap,
     clearcoatNormalScale: new THREE.Vector2(0.56, 0.56),
-    ior: 1.54,
+    ior: 1.55,
     vertexColors: true
   });
   injectTriplanarPorcelainShader(cobaltMosaicTile, shared, {
     invTileScale: 1.0 / 1.4,
     tilesPerRepeat: 10.0,
-    pomDepthMeters: 0.0085,
-    groutHalfFrac: 0.036,
-    bevelFrac: 0.125,
-    normalBoost: 1.18,
-    causticMultiplier: 0.92
+    pomDepthMeters: 0.0095,
+    groutHalfFrac: 0.028,
+    bevelFrac: 0.064,
+    normalBoost: 1.08,
+    causticMultiplier: 0.92,
+    groutRgb: [18, 38, 58]
   });
 
   const glassBlock = new THREE.MeshPhysicalMaterial({
@@ -1502,8 +2034,8 @@ export async function createPoolMaterialsAsync(
     roughnessMap: glassMaps.roughnessMap,
     roughness: 0.28,
     metalness: 0.0,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.048,
+    clearcoat: 0.98,
+    clearcoatRoughness: 0.042,
     ior: 1.52,
     emissive: new THREE.Color(0xd2eaef),
     emissiveMap: glassMaps.albedoMap,
@@ -1512,11 +2044,12 @@ export async function createPoolMaterialsAsync(
   injectTriplanarPorcelainShader(glassBlock, shared, {
     invTileScale: 1.0 / 0.88,
     tilesPerRepeat: 4.0,
-    pomDepthMeters: 0.0175,
-    groutHalfFrac: 0.044,
-    bevelFrac: 0.145,
-    normalBoost: 1.25,
+    pomDepthMeters: 0.0185,
+    groutHalfFrac: 0.042,
+    bevelFrac: 0.135,
+    normalBoost: 1.15,
     causticMultiplier: 0.35,
+    groutRgb: [172, 179, 181],
     isGlassBlock: true
   });
 

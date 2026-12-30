@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ScreenLighting } from './screenLighting';
 import type { BuiltLevel } from './types';
+import type { WaterContact } from './waterShader';
 import {
   BlendFunction,
   BloomEffect,
@@ -74,6 +75,10 @@ uniform float uTime;
 uniform float uUnderwater;
 uniform float uWetLens;
 uniform float uWetAge;
+uniform sampler2D uContactMap;
+uniform vec3 uContactGrid;
+uniform vec3 uLensPosition;
+uniform mat3 uLensPlane;
 uniform float uDistortion;
 uniform float uChromatic;
 uniform float uGrain;
@@ -133,8 +138,20 @@ void mainImage(const in vec4 inputColor, const in vec2 screenUv, out vec4 output
   vec2 uv = barrelDistort(screenUv, uDistortion);
   vec2 centered = uv - .5;
   float r2 = dot(centered,centered);
-  if (uUnderwater > .001) {
-    uv += vec2(sin(uv.y * 13. + uTime*2.1), cos(uv.x * 11. + uTime*1.8)) * .003 * uUnderwater;
+  float submerged = uUnderwater;
+  float waterEdge = 0.;
+  if (abs(uLensPosition.y) < 1. && uContactGrid.z > 0.) {
+    // The exposed portion of the near plane follows the actual displaced
+    // surface, including pitch, roll and ripples passing across the lens.
+    vec3 p = uLensPosition + uLensPlane * vec3(centered * 2., 1.);
+    float gap = p.y - texture2D(uContactMap, (p.xz-uContactGrid.xy)*uContactGrid.z+.5).r;
+    float local = 1. - smoothstep(-.003, .003, gap);
+    submerged = mix(local, uUnderwater, smoothstep(.065, .21, abs(gap)));
+    waterEdge = 1. - smoothstep(.0003, .0036, abs(gap));
+    uv.y -= waterEdge * .009;
+  }
+  if (submerged > .001) {
+    uv += vec2(sin(uv.y * 13. + uTime*2.1), cos(uv.x * 11. + uTime*1.8)) * .003 * submerged;
   }
 
   float film = 0.;
@@ -142,16 +159,19 @@ void mainImage(const in vec4 inputColor, const in vec2 screenUv, out vec4 output
   if (uWetLens > .001) {
     float t = uWetAge;
     float front = 1.15 - t * (1.04 + .44*t) + .055*sin(uv.x*27.+t*4.) + .028*sin(uv.x*59.-t*7.);
-    film = (1. - smoothstep(front-.18,front+.09,uv.y)) * uWetLens;
-    float ridge = exp(-abs(front - uv.y)*29.) * uWetLens;
+    float exposed = uWetLens * (1. - submerged);
+    film = (1. - smoothstep(front-.18,front+.09,uv.y)) * exposed;
+    float ridge = exp(-abs(front - uv.y)*29.) * exposed;
     vec2 flow = vec2(sin(uv.x * 38. + sin(uv.y*13.+t*9.)), sin(uv.y*22.+t*11.+uv.x*18.));
     uv += flow * film * .006 + vec2(.003*flow.x, -.018) * ridge;
     beads = (droplets(screenUv,5.2,7.2,1.2) + droplets(screenUv,10.5,32.1,.44)
-           + droplets(screenUv,21.,61.3,.14) * .57) * uWetLens;
+           + droplets(screenUv,21.,61.3,.14) * .57) * exposed;
     uv += beads.xy * vec2(resolution.y / resolution.x, 1.);
   }
-  vec2 ca = centered * (uChromatic + uUnderwater * .0005 + film * .0023) * (.15 + r2 * 1.75);
+  vec2 ca = centered * (uChromatic + submerged * .0005 + film * .0023) * (.15 + r2 * 1.75);
   vec3 col = vec3(texture2D(inputBuffer,uv+ca).r, texture2D(inputBuffer,uv).g, texture2D(inputBuffer,uv-ca).b);
+  col *= 1. - (submerged - uUnderwater) * vec3(.29, .09, .05);
+  col = mix(col, col * .71 + vec3(.029,.076,.081), waterEdge);
   if (film > .001) {
     vec2 b = texelSize * (1. + 2. * film);
     vec3 blur = texture2D(inputBuffer,uv+b).rgb + texture2D(inputBuffer,uv-b).rgb
@@ -177,7 +197,7 @@ void mainImage(const in vec4 inputColor, const in vec2 screenUv, out vec4 output
 `;
 
 class LdrBodycamOpticsEffect extends Effect {
-  constructor() {
+  constructor(contact: WaterContact, camera: THREE.PerspectiveCamera, lensPlane: THREE.Matrix3) {
     super('LdrBodycamOpticsEffect', LDR_BODYCAM_OPTICS_SHADER, {
       blendFunction: BlendFunction.NORMAL,
       uniforms: new Map<string, THREE.Uniform<unknown>>([
@@ -185,6 +205,10 @@ class LdrBodycamOpticsEffect extends Effect {
         ['uUnderwater', new THREE.Uniform(0)],
         ['uWetLens', new THREE.Uniform(0)],
         ['uWetAge', new THREE.Uniform(0)],
+        ['uContactMap', contact.uContactMap],
+        ['uContactGrid', contact.uContactGrid],
+        ['uLensPosition', new THREE.Uniform(camera.position)],
+        ['uLensPlane', new THREE.Uniform(lensPlane)],
         ['uDistortion', new THREE.Uniform(0.048)],
         ['uChromatic', new THREE.Uniform(0.00048)],
         ['uGrain', new THREE.Uniform(0.009)],
@@ -223,7 +247,8 @@ export interface PostProcessingPipeline {
 export function createPostProcessingPipeline(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
-  camera: THREE.PerspectiveCamera
+  camera: THREE.PerspectiveCamera,
+  contact: WaterContact
 ): PostProcessingPipeline {
   const composer = new EffectComposer(renderer, {
     frameBufferType: THREE.HalfFloatType
@@ -259,7 +284,8 @@ export function createPostProcessingPipeline(
   });
   const hdrPass = new EffectPass(camera, hdrResolve, bloomEffect, toneMappingEffect);
 
-  const opticsEffect = new LdrBodycamOpticsEffect();
+  const lensPlane = new THREE.Matrix3();
+  const opticsEffect = new LdrBodycamOpticsEffect(contact, camera, lensPlane);
   const ldrOpticsPass = new EffectPass(camera, opticsEffect);
 
   const smaaEffect = new SMAAEffect();
@@ -294,6 +320,13 @@ export function createPostProcessingPipeline(
       grade.uUnderwater.value = underwaterBlend;
       grade.uUnderwaterTint.value.setHex(underwaterFogHex);
       bloomEffect.intensity = bloomIntensity * .54 * Math.min(1, exposure);
+      const m = camera.matrixWorld.elements;
+      const h = camera.near / camera.projectionMatrix.elements[5], w = h * camera.aspect;
+      lensPlane.set(
+        m[0] * w, m[4] * h, -m[8] * camera.near,
+        m[1] * w, m[5] * h, -m[9] * camera.near,
+        m[2] * w, m[6] * h, -m[10] * camera.near
+      );
       opticsEffect.updateParams(elapsedTime, underwaterBlend, wetLens, wetAge);
     },
     render(dt: number) {
